@@ -300,6 +300,10 @@ impl Book {
         }
     }
     fn apply(&mut self, update: &Update, check: SequenceCheck) {
+        if matches!(update.action, Action::Tick(_)) {
+            self.observe(&update.action, None, check, None);
+            return;
+        }
         if let Some(m) = &update.market {
             self.market = Some(m.clone());
         }
@@ -355,6 +359,15 @@ impl Book {
         if let Some(s) = sequence {
             self.apply_sequence(s, check);
         }
+        for (field, target) in action
+            .constraints()
+            .into_iter()
+            .zip([&mut self.tick, &mut self.minimum])
+        {
+            if let Some(field) = field {
+                *target = field.value();
+            }
+        }
         match action {
             Action::Snapshot(s) => {
                 if s.first.malformed || s.second.malformed {
@@ -362,15 +375,6 @@ impl Book {
                 }
                 if s.hash.is_some() {
                     self.hash.clone_from(&s.hash);
-                }
-                for (field, target) in [(s.tick, &mut self.tick), (s.minimum, &mut self.minimum)] {
-                    match field {
-                        Metadata::Malformed => {
-                            self.flags.insert(F::MalformedBook);
-                        }
-                        Metadata::Value(v) => *target = Some(v),
-                        Metadata::Absent => {}
-                    }
                 }
             }
             Action::Absolute(c) => {
@@ -402,7 +406,7 @@ impl Book {
                 }
                 self.flags.insert(F::MalformedBook);
             }
-            Action::Tick(tick) => self.tick = *tick,
+            Action::Tick(_) => {}
             Action::Lifecycle { resolved } => {
                 self.flags.insert(if *resolved {
                     F::MarketResolved
@@ -427,6 +431,7 @@ pub enum UpdateKind {
 pub struct Touched {
     pub instrument: String,
     pub kind: UpdateKind,
+    pub constraints: [Option<Metadata>; 2],
     identity: IdentityEvidence,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -436,6 +441,10 @@ pub(crate) enum IdentityEvidence {
     AwaitingEstablishedSnapshot,
 }
 impl Touched {
+    pub fn metadata_only(&self) -> bool {
+        self.kind == UpdateKind::Metadata && self.identity == IdentityEvidence::Accepted
+    }
+
     pub(crate) fn identity(&self) -> IdentityEvidence {
         self.identity
     }
@@ -689,7 +698,7 @@ impl VenueBooks {
                     Action::Tick(_) => (UpdateKind::Metadata, None),
                     Action::Lifecycle { .. } => (UpdateKind::Lifecycle, None),
                 };
-                if self.mode == BookMode::Polymarket {
+                if self.mode == BookMode::Polymarket && kind != UpdateKind::Metadata {
                     self.complementary.observe(
                         &self.books[&id],
                         previous,
@@ -702,6 +711,7 @@ impl VenueBooks {
                     identity,
                     instrument: id,
                     kind,
+                    constraints: last.action.constraints(),
                 }
             })
             .collect();
@@ -714,6 +724,7 @@ impl VenueBooks {
                             instrument: id.clone(),
                             kind: UpdateKind::Invalidated,
                             identity: IdentityEvidence::Accepted,
+                            constraints: [None; 2],
                         });
                     }
                 }

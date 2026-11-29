@@ -89,7 +89,14 @@ impl RecordingBooks {
                 result.set_item("milliseconds", b.timestamp().milliseconds)?;
                 result.set_item("tick", b.tick_size().map(|d| d.to_string()))?;
                 result.set_item("minimum", b.minimum_size().map(|d| d.to_string()))?;
-                result.set_item("source_update", update.kind != UpdateKind::Invalidated)?;
+                let [tick, minimum] = update.constraints;
+                result.set_item("tick_status", tick.map(|value| value.status()))?;
+                result.set_item("minimum_status", minimum.map(|value| value.status()))?;
+                result.set_item("metadata_only", update.metadata_only())?;
+                result.set_item(
+                    "source_update",
+                    !matches!(update.kind, UpdateKind::Metadata | UpdateKind::Invalidated),
+                )?;
                 Ok(result)
             })
             .collect()

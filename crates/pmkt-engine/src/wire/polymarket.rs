@@ -7,6 +7,13 @@ pub const PREVIOUS_HASH_FIELDS: [&str; 4] = [
     "previous_book_hash",
 ];
 
+pub fn tick(value: Option<&Value>) -> Metadata {
+    match Metadata::read(value) {
+        Metadata::Value(size) if !size.is_probability() => Metadata::Malformed,
+        field => field,
+    }
+}
+
 /// Shared depth fields for decoded local messages and the wire decoder.
 pub fn absolute(
     side: &str,
@@ -91,7 +98,7 @@ pub fn decode(message: &Value) -> Result<Event> {
         Some("tick_size_change") => Event::Books(
             asset
                 .into_iter()
-                .map(|a| update(a, Action::Tick(decimal(message.get("new_tick_size")))))
+                .map(|a| update(a, Action::Tick(tick(message.get("new_tick_size")))))
                 .collect(),
         ),
         Some("market_resolved" | "new_market") => {

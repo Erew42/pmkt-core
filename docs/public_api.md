@@ -1070,6 +1070,17 @@ package root.
   `TRUNCATE` reports `not_needed`, `deferred` or `reclaimed`; `PASSIVE` reports
   `checkpointed` or `partial` with `outstanding_frames`.
 
+## Polymarket WebSocket constraints
+
+`pmkt.exchanges.polymarket.apply_market_message` returns a snapshot for each
+instrument whose tick changes, including when the new value is missing or
+malformed. Read `tick_observation.status` and `tick_observation.source_timestamp`
+for the constraint event. The snapshot's `timestamp` and `last_book_hash`
+still identify the last depth update. An initial book can supply both
+`tick_size` and `minimum_order_size`. See the [WebSocket constraint
+contract](stream_recording_contract.md#polymarket-websocket-constraints) for
+reconnects, raw evidence, and recording semantics.
+
 ## Managed public books
 
 `pmkt.streaming.ManagedBookFeed`, `PublicBook`, and `PublicBookHealth` are supported

@@ -214,7 +214,7 @@ pub fn snapshot(venue: Venue, body: &Value) -> Snapshot {
     } else {
         (
             text(body.get("hash")),
-            Metadata::read(body.get("tick_size")),
+            polymarket::tick(body.get("tick_size")),
             Metadata::read(body.get("min_order_size")),
         )
     };
@@ -258,12 +258,27 @@ pub enum Metadata {
 }
 impl Metadata {
     fn read(v: Option<&Value>) -> Self {
-        if v.is_none_or(Value::is_null) {
+        if v.is_none() {
             return Self::Absent;
         }
         decimal(v)
             .filter(|d| *d > D::ZERO)
             .map_or(Self::Malformed, Self::Value)
+    }
+
+    pub fn value(self) -> Option<D> {
+        match self {
+            Self::Value(d) => Some(d),
+            _ => None,
+        }
+    }
+
+    pub fn status(self) -> &'static str {
+        match self {
+            Self::Absent => "missing",
+            Self::Malformed => "invalid",
+            Self::Value(_) => "valid",
+        }
     }
 }
 
@@ -309,12 +324,23 @@ pub enum Action {
         price: Option<D>,
         delta: Option<D>,
     },
-    Tick(Option<D>),
+    Tick(Metadata),
     Lifecycle {
         resolved: bool,
     },
 }
 impl Action {
+    /// A snapshot may omit either field. A change explicitly revises the tick,
+    /// even when the new value is missing.
+    pub fn constraints(&self) -> [Option<Metadata>; 2] {
+        match self {
+            Self::Snapshot(s) => [s.tick, s.minimum]
+                .map(|value| (!matches!(value, Metadata::Absent)).then_some(value)),
+            Self::Tick(tick) => [Some(*tick), None],
+            _ => [None; 2],
+        }
+    }
+
     pub fn relative_level(&self) -> Option<(Side, D)> {
         match self {
             Self::Relative {
