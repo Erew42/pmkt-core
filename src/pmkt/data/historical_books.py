@@ -23,6 +23,7 @@ from pmkt.data.canonical import (
 from pmkt.data.storage.parquet import write_parquet
 from pmkt.data.time import isoformat_source_timestamp, parse_utc_timestamp, utc_now_iso
 from pmkt.data.types import parse_float, parse_int
+from pmkt.data.validation import _is_explicit_utc_timestamp
 
 from pmkt.data.normalize_kalshi_trade import _kalshi_yes_price, _first_positive_float
 
@@ -748,9 +749,12 @@ def _kalshi_trade_rows(
         price = _kalshi_yes_price(trade)
         size = _first_positive_float(trade, "count_fp", "count", "size", "quantity", "contracts")
         ts = _first_present(trade, "created_time", "created_ts", "ts", "trade_ts")
-        trade_ts = isoformat_source_timestamp(ts, epoch_unit="seconds") or (
-            str(ts) if ts is not None else None
-        )
+        trade_ts = isoformat_source_timestamp(ts, epoch_unit="seconds")
+        if trade_ts is None and ts is not None:
+            # Preserve spellings accepted by strict trade.v1 validation.
+            trade_ts = str(ts)
+            if not _is_explicit_utc_timestamp(trade_ts):
+                raise ValueError(f"invalid historical trade timestamp: {ts!r}")
         if not trade_id:
             trade_id = _stable_trade_id(ticker, trade_ts, price, size, trade)
         rows.append(

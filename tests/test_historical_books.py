@@ -603,6 +603,7 @@ async def test_malformed_trade_page_stays_incomplete_and_retains_prior_rows(
     prefix = [
         {**economics, "trade_id": "kept-epoch", "created_ts": 11},
         {**economics, "trade_id": "kept-iso", "created_time": "1970-01-01T00:00:12Z"},
+        {**economics, "trade_id": "kept-minute", "created_time": "1970-01-01T00:01+00:00"},
         {**economics, "trade_id": "kept-untimed"},
     ]
 
@@ -616,7 +617,7 @@ async def test_malformed_trade_page_stays_incomplete_and_retains_prior_rows(
             return malformed
 
     result = await backfill_venue_history(
-        "kalshi", ["A"], start_ts=10, end_ts=20, use_historical=True,
+        "kalshi", ["A"], start_ts=10, end_ts=60, use_historical=True,
         include_trades=True, kalshi_client=FakeKalshi(), max_trade_pages=3,
     )
     paths = write_historical_backfill_result(result, tmp_path)
@@ -636,11 +637,12 @@ async def test_malformed_trade_page_stays_incomplete_and_retains_prior_rows(
     assert trades["venue_trade_id"].tolist() == [trade["trade_id"] for trade in expected_trades]
     assert [json.loads(raw) for raw in trades["raw_json"]] == expected_trades
     if prior_page:
-        assert trades["trade_ts_utc"].iloc[:2].tolist() == [
+        assert trades["trade_ts_utc"].iloc[:3].tolist() == [
             "1970-01-01T00:00:11+00:00",
             "1970-01-01T00:00:12+00:00",
+            "1970-01-01T00:01+00:00",
         ]
-        assert pd.isna(trades["trade_ts_utc"].iloc[2])
+        assert pd.isna(trades["trade_ts_utc"].iloc[3])
 
     assert summary == result.summary
     assert summary["trade_rows"] == len(expected_trades)
