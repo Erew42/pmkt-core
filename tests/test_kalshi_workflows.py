@@ -2,6 +2,7 @@ from __future__ import annotations
 
 
 import asyncio
+from decimal import Decimal
 import math
 
 import httpx
@@ -332,6 +333,78 @@ async def test_market_capability_mapping_states(
     assert tuple(item.side for item in market.instruments) == (
         ("yes", "no") if supported else ()
     )
+
+
+async def test_market_and_book_expose_kalshi_price_ranges_with_market_provenance() -> None:
+    ranges = [
+        {"start": "0.0000", "end": "0.1000", "step": "0.0010"},
+        {"start": "0.1000", "end": "0.9000", "step": "0.01"},
+        {"start": "0.9000", "end": "1.0000", "step": "0.0010"},
+    ]
+    row = market_row() | {"price_ranges": ranges, "tick_size": 1}
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        if request.url.path.endswith("/orderbook"):
+            return httpx.Response(200, json={"orderbook_fp": {
+                "yes_dollars": [["0.4", "2"]], "no_dollars": [["0.4", "2"]],
+            }})
+        if request.url.path.endswith("/markets"):
+            return httpx.Response(200, json={"markets": [row], "cursor": ""})
+        return httpx.Response(200, json={"market": row})
+
+    ref = KalshiMarketRef("KXTEST")
+    async with AsyncKalshiClient(transport=httpx.MockTransport(handler)) as client:
+        market = await client.get_market(market=ref)
+        discovery = await client.discover_markets(filters=KalshiFilter(), max_markets=1)
+        calls.clear()
+        book = await client.get_book(KalshiInstrumentRef(ref, "no"))
+
+    assert market.price_ranges is not None
+    assert [(item.start_dollars, item.end_dollars, item.step_dollars)
+            for item in market.price_ranges] == [
+        (Decimal(item["start"]), Decimal(item["end"]), Decimal(item["step"]))
+        for item in ranges
+    ]
+    assert discovery.items[0].price_ranges == market.price_ranges == book.kalshi_price_ranges
+    assert market.native_payload["price_ranges"] == ranges
+    assert len(calls) == 2
+    assert calls[0].endswith("/markets/KXTEST")
+    assert calls[1].endswith("/markets/KXTEST/orderbook")
+    metadata, orderbook = book.provenance.observations
+    assert metadata.received_at_utc is not None
+    assert metadata.endpoint_template == "/markets/{ticker}"
+    raw_market, raw_book = book.provenance.raw_responses
+    assert raw_market.request_id == metadata.request_id
+    assert raw_market.payload["price_ranges"] == ranges
+    assert raw_market.payload["updated_time"] == row["updated_time"]
+    assert raw_book.request_id == orderbook.request_id
+
+
+@pytest.mark.parametrize(
+    ("fields", "expected"),
+    [
+        ({"tick_size": 1}, None),
+        ({"price_ranges": None}, None),
+        ({"price_ranges": []}, ()),
+        ({"price_ranges": [{"start": "0", "end": "1", "step": "NaN"}]}, None),
+        ({"price_ranges": [{"start": "0.9", "end": "0.1", "step": "0.01"}]}, None),
+    ],
+)
+async def test_kalshi_price_ranges_preserve_unknown_and_empty(
+    fields: dict[str, object], expected: object,
+) -> None:
+    row = market_row() | fields
+    async with AsyncKalshiClient(
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(200, json={"market": row})
+        )
+    ) as client:
+        market = await client.get_market(market=KalshiMarketRef("KXTEST"))
+
+    assert market.price_ranges == expected
+    assert all(market.native_payload[key] == value for key, value in fields.items())
 
 
 async def test_book_projects_both_outcomes_with_opposite_quantities_then_trims() -> None:

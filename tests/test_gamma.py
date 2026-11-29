@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 from pmkt.records import PolymarketMarketRef
 import httpx
 import pytest
@@ -56,9 +58,60 @@ async def test_get_market_strict_mapping_prices_and_defensive_native_copy() -> N
         "market_id=1",
         "condition_id=0xcondition",
     )
+    assert market.polymarket_constraints is None
     payload["question"] = "changed outside"
     market.native_payload["question"] = "changed attachment"
     assert market.question == "Will it rain?"
+
+
+@pytest.mark.parametrize(
+    ("tick", "expected_tick"), [("0.00250", Decimal("0.0025")), ("2", None)]
+)
+async def test_gamma_detail_and_discovery_expose_constraints_and_aliases(
+    tick: str, expected_tick: Decimal | None,
+) -> None:
+    fields = {
+        "orderPriceMinTickSize": tick,
+        "order_price_min_tick_size": float(tick),
+        "order_min_size": "3.125",
+        "updatedAt": "2026-01-01T00:00:00Z",
+    }
+    row = market_row() | fields
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/markets/keyset":
+            return httpx.Response(200, json={"markets": [row]})
+        assert request.url.path == "/markets/1"
+        return httpx.Response(200, json=row)
+
+    async with AsyncGammaClient(transport=httpx.MockTransport(handler)) as client:
+        detail = await client.get_market(market=PolymarketMarketRef("1"))
+        discovery = await client.discover_markets(max_markets=1)
+
+    for market in (detail, discovery.items[0]):
+        assert market.polymarket_constraints is not None
+        assert market.polymarket_constraints.tick_size_dollars == expected_tick
+        assert market.polymarket_constraints.min_order_size == Decimal("3.125")
+        assert market.polymarket_constraints.min_order_size_unit == "usdc"
+        assert market.observed_at_utc == market.observation.received_at_utc
+        assert market.updated_at == fields["updatedAt"]
+        assert market.native_payload["orderPriceMinTickSize"] == tick
+
+
+async def test_gamma_does_not_promote_conflicting_constraint_aliases() -> None:
+    row = market_row() | {
+        "orderPriceMinTickSize": "0.01",
+        "order_price_min_tick_size": "0.001",
+        "orderMinSize": "2",
+    }
+    async with AsyncGammaClient(
+        transport=httpx.MockTransport(lambda request: httpx.Response(200, json=row))
+    ) as client:
+        market = await client.get_market(market=PolymarketMarketRef("1"))
+
+    assert market.polymarket_constraints is not None
+    assert market.polymarket_constraints.tick_size_dollars is None
+    assert market.polymarket_constraints.min_order_size == Decimal("2")
 
 
 @pytest.mark.parametrize(

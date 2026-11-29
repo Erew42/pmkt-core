@@ -12,6 +12,7 @@ from pmkt.data.normalize_kalshi import normalize_kalshi_market_status
 from pmkt.data.prices import complement_probability
 from pmkt.data.types import parse_float
 from pmkt.errors import InvalidDataError
+from pmkt.exchanges._constraints import finite_decimal
 from pmkt.records import (
     ResultProvenance,
     RawResponseEvidence,
@@ -21,6 +22,7 @@ from pmkt.records import (
     KalshiInstrumentRef,
     KalshiMarket,
     KalshiMarketRef,
+    KalshiPriceRange,
     RequestObservation,
     DataScope,
 )
@@ -308,7 +310,26 @@ def normalize_kalshi_workflow_market(
         settlement_ts=_optional_text(payload.get("settlement_ts", _MISSING)),
         issues=issues,
         native_payload=deepcopy(payload),
+        price_ranges=_price_ranges(payload.get("price_ranges")),
     )
+
+
+def _price_ranges(value: object) -> tuple[KalshiPriceRange, ...] | None:
+    if not isinstance(value, list):
+        return None
+    ranges = []
+    for row in value:
+        if not isinstance(row, dict):
+            return None
+        start = finite_decimal(row.get("start"))
+        end = finite_decimal(row.get("end"))
+        step = finite_decimal(row.get("step"))
+        if start is None or end is None or step is None:
+            return None
+        if not 0 <= start < end <= 1 or step <= 0:
+            return None
+        ranges.append(KalshiPriceRange(start, end, step))
+    return tuple(ranges)
 
 
 def kalshi_book_identities(
@@ -347,6 +368,7 @@ def normalize_kalshi_workflow_book(
     payload: object,
     *,
     instrument: KalshiInstrumentRef,
+    market: KalshiMarket,
     depth: int | None,
     observations: Sequence[RequestObservation],
     expiry: OperationExpiry,
@@ -413,12 +435,17 @@ def normalize_kalshi_workflow_book(
         elif spread == 0:
             flags.add("crossed_book")
     book_observation = observations[-1]
+    raw_responses = [RawResponseEvidence(book_observation.request_id, payload)]
+    if "price_ranges" in market.native_payload:
+        raw_responses.insert(
+            0, RawResponseEvidence(market.observation.request_id, market.native_payload)
+        )
     return BookSnapshot(
         provenance=ResultProvenance(
             observations=tuple(observations),
             interpretation_id=KALSHI_BOOK_INTERPRETATION_ID,
             package_version=__version__,
-            raw_responses=(RawResponseEvidence(book_observation.request_id, payload),),
+            raw_responses=tuple(raw_responses),
         ),
         instrument=instrument,
         bids=returned_bids,
@@ -439,6 +466,7 @@ def normalize_kalshi_workflow_book(
         pre_trim_ask_count=len(pre_trim_asks),
         returned_bid_count=len(returned_bids),
         returned_ask_count=len(returned_asks),
+        kalshi_price_ranges=market.price_ranges,
     )
 
 

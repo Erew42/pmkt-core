@@ -1,4 +1,6 @@
 import json
+from datetime import datetime, timezone
+from decimal import Decimal
 
 import httpx
 import pytest
@@ -65,6 +67,59 @@ async def test_get_book_empty_is_valid_payload_with_quality_state() -> None:
     assert book.valid_state is False
     assert book.quality_flags == ("empty_ask", "empty_bid")
     assert book.exchange_timestamp_utc is None
+    assert book.polymarket_constraints is None
+
+
+@pytest.mark.parametrize("tick", ["0.005", "0.0025"])
+async def test_get_book_exposes_exact_constraints_with_source_evidence(tick: str) -> None:
+    wire_size = "1.234567890123456789"
+    payload = {
+        "asset_id": "token",
+        "timestamp": "1700000000000",
+        "bids": [{"price": "0.4", "size": "2"}],
+        "asks": [{"price": "0.6", "size": "2"}],
+        "tick_size": tick,
+    }
+    body = json.dumps(payload)[:-1] + ', "min_order_size": ' + wire_size + "}"
+    async with AsyncClobClient(
+        transport=httpx.MockTransport(lambda request: httpx.Response(200, content=body))
+    ) as client:
+        book = await client.get_book(PolymarketInstrumentRef("token"))
+
+    assert book.polymarket_constraints is not None
+    assert book.polymarket_constraints.tick_size_dollars == Decimal(tick)
+    assert book.polymarket_constraints.min_order_size == Decimal(wire_size)
+    assert book.polymarket_constraints.min_order_size_unit == "shares"
+    observation, = book.provenance.observations
+    evidence, = book.provenance.raw_responses
+    assert observation.endpoint_template == "/book"
+    assert observation.received_at_utc is not None
+    assert book.exchange_timestamp_utc == datetime.fromtimestamp(1700000000, tz=timezone.utc)
+    assert evidence.request_id == observation.request_id
+    assert evidence.payload["tick_size"] == tick
+    assert evidence.payload["min_order_size"] == Decimal(wire_size)
+
+
+@pytest.mark.parametrize("tick", ["NaN", "Infinity", "0", "-0.01", "2", True, "invalid"])
+async def test_get_book_constraint_errors_preserve_valid_ladder(tick: object) -> None:
+    payload = {
+        "asset_id": "token",
+        "bids": [{"price": "0.4", "size": "2"}],
+        "asks": [{"price": "0.6", "size": "2"}],
+        "tick_size": tick,
+        "min_order_size": "1.25",
+    }
+    async with AsyncClobClient(
+        transport=httpx.MockTransport(lambda request: httpx.Response(200, json=payload))
+    ) as client:
+        book = await client.get_book(PolymarketInstrumentRef("token"))
+
+    assert book.valid_state
+    assert book.quality_flags == ()
+    assert book.polymarket_constraints is not None
+    assert book.polymarket_constraints.tick_size_dollars is None
+    assert book.polymarket_constraints.min_order_size == Decimal("1.25")
+    assert book.provenance.raw_responses[0].payload["tick_size"] == tick
 
 
 @pytest.mark.parametrize(

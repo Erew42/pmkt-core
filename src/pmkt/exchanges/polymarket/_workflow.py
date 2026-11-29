@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from datetime import datetime, timezone
+from decimal import Decimal
 import json
 import math
 from typing import Any, Literal, Sequence
@@ -11,6 +12,7 @@ from typing import Any, Literal, Sequence
 from pmkt import __version__
 from pmkt.runtime import OperationExpiry
 from pmkt.errors import InvalidDataError, ResultLimitExceededError
+from pmkt.exchanges._constraints import finite_decimal
 from pmkt.records import (
     ResultProvenance, RawResponseEvidence,
     BookLevel,
@@ -21,6 +23,7 @@ from pmkt.records import (
     PolymarketInstrumentRef,
     PolymarketMarket,
     PolymarketMarketRef,
+    PolymarketTradingConstraints,
     PriceHistoryResult,
     RequestObservation,
     SampledPricePoint,
@@ -201,6 +204,12 @@ def normalize_gamma_market(
         updated_at=_optional_text_alias(payload, "updatedAt", "updated_at"),
         issues=tuple(issues),
         native_payload=deepcopy(payload),
+        polymarket_constraints=_polymarket_constraints(
+            payload,
+            tick_keys=("orderPriceMinTickSize", "order_price_min_tick_size"),
+            size_keys=("orderMinSize", "order_min_size"),
+            size_unit="usdc",
+        ),
     )
 
 
@@ -541,7 +550,48 @@ def normalize_clob_book(
         pre_trim_ask_count=len(pre_trim_asks),
         returned_bid_count=len(returned_bids),
         returned_ask_count=len(returned_asks),
+        polymarket_constraints=_polymarket_constraints(
+            payload,
+            tick_keys=("tick_size",),
+            size_keys=("min_order_size",),
+            size_unit="shares",
+        ),
     )
+
+
+def _polymarket_constraints(
+    payload: dict[str, Any],
+    *,
+    tick_keys: tuple[str, ...],
+    size_keys: tuple[str, ...],
+    size_unit: Literal["shares", "usdc"],
+) -> PolymarketTradingConstraints | None:
+    tick_size = _positive_decimal_aliases(payload, tick_keys)
+    if tick_size is not None and tick_size > 1:
+        tick_size = None
+    min_size = _positive_decimal_aliases(payload, size_keys)
+    if tick_size is None and min_size is None:
+        return None
+    return PolymarketTradingConstraints(
+        tick_size_dollars=tick_size,
+        min_order_size=min_size,
+        min_order_size_unit=size_unit if min_size is not None else None,
+    )
+
+
+def _positive_decimal_aliases(
+    payload: dict[str, Any], keys: tuple[str, ...]
+) -> Decimal | None:
+    result = None
+    for key in keys:
+        raw_value = payload.get(key)
+        if raw_value is None:
+            continue
+        value = finite_decimal(raw_value)
+        if value is None or value <= 0 or (result is not None and value != result):
+            return None
+        result = value
+    return result
 
 
 _MISSING = object()
@@ -614,7 +664,7 @@ def _decode_outcome_price_value(
         return None, "outcomePrices is not an array"
     prices: list[float] = []
     for item in decoded:
-        if isinstance(item, bool) or not isinstance(item, (str, int, float)):
+        if isinstance(item, bool) or not isinstance(item, (str, int, float, Decimal)):
             return None, "outcomePrices contains a nonnumeric value"
         try:
             price = float(item)
@@ -658,7 +708,7 @@ def _strict_book_levels(
 
 
 def _finite_number(value: object, label: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+    if isinstance(value, bool) or not isinstance(value, (str, int, float, Decimal)):
         raise InvalidDataError(f"{label} must be numeric")
     try:
         result = float(value)

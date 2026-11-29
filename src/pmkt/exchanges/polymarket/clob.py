@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from decimal import Decimal
 import math
 from typing import Any, Literal, Sequence
 from urllib.parse import quote
@@ -127,6 +128,7 @@ class AsyncClobClient:
                     value, instrument=instrument
                 ),
                 record_observation=observations.append,
+                parse_float=Decimal,
             )
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code == 404:

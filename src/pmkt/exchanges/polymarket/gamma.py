@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from decimal import Decimal
 from typing import Any, AsyncIterator, Sequence
 from urllib.parse import quote
 from uuid import uuid4
@@ -206,6 +207,7 @@ class AsyncGammaClient:
                     value, requested_market_id=market_id
                 ),
                 record_observation=observations.append,
+                parse_float=Decimal,
             )
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code == 404:
@@ -339,6 +341,7 @@ class AsyncGammaClient:
                 expiry=expiry,
                 response_identities=gamma_page_identities,
                 record_observation=observations.append,
+                parse_float=Decimal,
             )
             expiry.checkpoint()
             rows, next_cursor = decode_gamma_keyset_envelope(payload)

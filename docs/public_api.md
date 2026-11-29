@@ -260,6 +260,16 @@ one URL path segment. A Gamma 404 raises `MarketNotFoundError` scoped to current
 Gamma detail. Discovery and detail records retain a defensive copy of the
 native payload and the actual `RequestObservation` used to produce them.
 
+Gamma discovery and detail expose `PolymarketMarket.polymarket_constraints`
+when a response supplies a valid constraint. The `PolymarketTradingConstraints`
+record (importable from `pmkt.records`) holds a `Decimal` price increment in
+dollars and a `Decimal` minimum order size in USDC. Gamma supplies these as
+`orderPriceMinTickSize` and `orderMinSize`, also accepted in snake case.
+Conflicting non-null aliases leave the corresponding value unknown. Use
+`observation`, `observed_at_utc`, and `native_payload` for request, receive
+time, and source evidence. `updated_at`, when present, is the market update
+time. [Gamma trading constraints](https://docs.polymarket.com/market-data/market-details#trading-constraints)
+
 After selecting an instrument, fetch its current CLOB REST snapshot directly:
 
 ```python
@@ -291,6 +301,20 @@ ID. A supplied token or condition identity contradiction raises
 observation. A CLOB 404 raises `MarketNotFoundError` scoped to the current token
 book. A book is a current REST snapshot from one request, not a historical or
 atomic cross-instrument view.
+
+`BookSnapshot.polymarket_constraints` uses the same record type for CLOB
+`tick_size` (dollars) and `min_order_size` (shares). Read
+`min_order_size_unit` to distinguish CLOB shares from Gamma USDC. A missing,
+null, or invalid value is `None`, and the whole record is `None` when neither
+constraint is known. Values must be finite and positive, and the price
+increment may be at most one dollar. Book integrity flags describe the ladder
+independently of the constraints. The request
+observation gives receipt time, `exchange_timestamp_utc` gives the book's
+source timestamp when supplied, and the request-linked raw response preserves
+the constraint fields. The time of the last constraint change remains unknown.
+Gamma and CLOB constraint-bearing
+workflows decode fractional JSON numbers in retained evidence as `Decimal`
+to preserve the venue's precision. [CLOB order size and tick](https://docs.polymarket.com/trading/place-orders)
 
 Fetch sampled CLOB prices for one selected outcome token with an explicit UTC
 window and sampling request:
@@ -592,6 +616,14 @@ metadata with unknown mapping and no book capability. Contradictory type
 evidence produces inconsistent mapping, while malformed or contradictory native
 ticker identity raises `InvalidDataError`.
 
+Kalshi market discovery and detail expose `KalshiMarket.price_ranges` as a
+tuple of `KalshiPriceRange` records from `pmkt.records`. Each record retains
+the venue's dollar-denominated start, end, and step as `Decimal` values in the
+original list order. An omitted, null, or malformed list yields `None`. An
+explicit empty list yields an empty tuple. The source row, market update time
+when present, and request receipt time remain available on the market result.
+[Kalshi market metadata](https://docs.kalshi.com/api-reference/market/get-market)
+
 `await kalshi.get_book(instrument, depth=..., deadline_s=...)` first reads live
 market metadata under the same operation deadline to qualify binary-book
 support, even when the caller supplies a series hint. It then fetches the full
@@ -614,6 +646,11 @@ native normalizer behavior. Empty or unusable sides remain an inspectable snapsh
 provenance and quality flags. `BookSnapshot.provenance.observations` retains both the
 capability and book requests. Request-linked raw responses live alongside them
 in `provenance.raw_responses`; no duplicate singular observation is stored.
+The snapshot's `kalshi_price_ranges` come from the existing live metadata
+request, with the same dollar units for either outcome. When the metadata
+contains `price_ranges`, its raw market row is retained under the metadata
+request ID, including its `updated_time` when supplied. The metadata request
+observation records when those constraints were received.
 
 [`scripts/kalshi_book_example.py`](../scripts/kalshi_book_example.py) is a
 runnable offline discovery-to-book example using injected synthetic HTTP
