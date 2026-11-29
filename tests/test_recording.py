@@ -589,8 +589,16 @@ async def test_missing_instrument_is_partial_without_eligibility_rules(tmp_path)
 
 
 @pytest.mark.asyncio
-async def test_reconnect_invalidates_and_fresh_identical_book_is_saved(tmp_path):
-    sockets = iter([Socket([poly_book(), OSError("lost")]), Socket([poly_book()])])
+@pytest.mark.parametrize(("fresh_constraints", "expected"), [
+    ({}, (None, None)),
+    ({"tick_size": "0.0025", "min_order_size": "2"}, (0.0025, 2)),
+])
+async def test_reconnect_invalidates_and_fresh_identical_book_is_saved(
+    tmp_path, fresh_constraints, expected
+):
+    original = {**poly_book(), "tick_size": "0.005", "min_order_size": "5"}
+    fresh = {**poly_book(), **fresh_constraints}
+    sockets = iter([Socket([original, OSError("lost")]), Socket([fresh])])
     report = await record_feed(
         ["a"],
         venue="polymarket",
@@ -605,6 +613,9 @@ async def test_reconnect_invalidates_and_fresh_identical_book_is_saved(tmp_path)
     assert report["reconnect_count"] == 1
     top = pq.read_table(Path(report["run_dir"]) / "topbook.parquet").to_pylist()
     assert [row["integrity_valid"] for row in top] == [True, False, True]
+    assert [(row["tick_size"], row["minimum_order_size"]) for row in top] == [
+        (0.005, 5), (None, None), expected,
+    ]
 
 
 @pytest.mark.asyncio

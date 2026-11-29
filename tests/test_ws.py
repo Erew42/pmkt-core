@@ -387,6 +387,7 @@ def test_polymarket_reconnect_clears_stale_book_levels() -> None:
         }
     )
 
+    assert state.apply_tick_size_change({"new_tick_size": "0.005"}).tick_size == 0.005
     bids, asks = state.bids, state.asks
     state.mark_reconnect()
 
@@ -401,6 +402,8 @@ def test_polymarket_reconnect_clears_stale_book_levels() -> None:
     assert snapshot.best_bid is None
     assert snapshot.best_ask is None
     assert snapshot.valid_state is False
+    assert snapshot.tick_size is None
+    assert state.apply_tick_size_change({"new_tick_size": "0.0025"}).tick_size == 0.0025
 
 
 def test_polymarket_delta_uses_exposed_ladders_until_snapshot_replaces_them() -> None:
