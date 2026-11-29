@@ -728,8 +728,6 @@ impl VenueBooks {
 fn reconnected(mode: BookMode, old: &mut Book, conflicted: bool, resolved: bool) -> Book {
     let mut fresh = Book::new(mode, old.instrument());
     fresh.market = old.market.take();
-    fresh.tick = old.tick;
-    fresh.minimum = old.minimum;
     fresh.flags.insert(F::Reconnect);
     if conflicted {
         fresh.flags.insert(F::MarketIdentityChanged);
