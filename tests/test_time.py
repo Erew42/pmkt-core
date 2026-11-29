@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from decimal import Decimal
+
 import pandas as pd
 import pytest
 
@@ -156,6 +158,27 @@ def test_source_timestamp_requires_an_epoch_policy() -> None:
         isoformat_source_timestamp("2026-08-22T11:52:43+02", epoch_unit="seconds")
         == "2026-08-22T09:52:43+00:00"
     )
+
+
+@pytest.mark.parametrize(
+    ("epoch", "unit"),
+    [
+        ("1766789469.0005", "seconds"),
+        ("1.7667894690005e12", "milliseconds"),
+    ],
+)
+def test_source_timestamp_accepts_decimal_epochs(epoch, unit) -> None:
+    value = Decimal(epoch)
+    assert timestamp_seconds(value, unit=unit) == 1766789469.0005
+    assert isoformat_source_timestamp(value, epoch_unit=unit) == "2025-12-26T22:51:09.000500+00:00"
+    assert parse_utc_timestamp(value) is None
+
+
+@pytest.mark.parametrize("epoch", ["NaN", "sNaN", "Infinity", "-Infinity", "1e1000", "-62135596801"])
+def test_source_timestamp_rejects_invalid_decimal_epochs(epoch) -> None:
+    value = Decimal(epoch)
+    assert timestamp_seconds(value, unit="seconds") is None
+    assert isoformat_source_timestamp(value, epoch_unit="seconds") is None
 
 
 def test_timestamp_seconds_rejects_unknown_unit() -> None:

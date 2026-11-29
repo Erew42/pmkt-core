@@ -577,6 +577,50 @@ async def test_polymarket_recording_retains_trade_observations(tmp_path):
     assert socket.closed
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("wire_timestamp", "fraction"),
+    [
+        ("1766789469000.5", "000500"),
+        ("1.7667894690005e12", "000500"),
+        ("1766789469000", "000000"),
+        ('"1766789469000"', "000000"),
+        ('"1766789469000.5"', "000500"),
+        ("true", None),
+        ("NaN", None),
+        ("Infinity", None),
+        ("-Infinity", None),
+        ("1e1000", None),
+        ("1" + "0" * 400, None),
+        ("253402300800000", None),
+    ],
+)
+async def test_record_feed_normalizes_polymarket_trade_epoch(tmp_path, wire_timestamp, fraction):
+    trade = (
+        '{"event_type":"last_trade_price","asset_id":"a","market":"m",'
+        f'"price":0.42,"size":2.5,"timestamp":{wire_timestamp}}}'
+    )
+    socket = Socket([poly_book(), trade])
+    report = await record_feed(
+        ["a"], venue="polymarket", output_root=tmp_path,
+        options=RecordingOptions(), max_messages=2, heartbeat_interval=None,
+        connect_factory=lambda _: socket,
+    )
+    assert report["counts"]["topbook"] >= 1
+    if fraction is None:
+        assert report["status"] == "partial"
+        assert report["stop_reason"] == "feed_error"
+        assert report["error"] == "timestamp must be a valid UTC timestamp"
+        assert report["counts"]["trades"] == 0
+    else:
+        assert report["status"] == "complete"
+        assert report["stop_reason"] == "max_messages"
+        [stored] = pq.read_table(Path(report["run_dir"]) / "trades.parquet").to_pylist()
+        assert stored["venue_time_utc"] == f"2025-12-26T22:51:09.{fraction}Z"
+        assert stored["price"] == 0.42
+        assert stored["quantity"] == 2.5
+
+
 class ReadAuth:
     def headers_for_get(self, path):
         return {}

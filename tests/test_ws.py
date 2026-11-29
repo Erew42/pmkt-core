@@ -909,6 +909,85 @@ async def test_collect_market_snapshots_applies_book_and_price_changes() -> None
     assert json.loads(json.dumps(snapshots[3]))["tick_observation"]["raw_value"] == "1.00000000000000001"
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("wire_timestamp", "seconds", "utc"),
+    [
+        ("1766789469000.5", 1766789469.0005, "2025-12-26T22:51:09.000500+00:00"),
+        ("1.7667894690005e12", 1766789469.0005, "2025-12-26T22:51:09.000500+00:00"),
+        ("1766789469000", 1766789469.0, "2025-12-26T22:51:09+00:00"),
+        ('"1766789469000"', 1766789469.0, "2025-12-26T22:51:09+00:00"),
+        ('"1766789469000.5"', 1766789469.0005, "2025-12-26T22:51:09.000500+00:00"),
+        ("true", None, None),
+        ("NaN", None, None),
+        ("Infinity", None, None),
+        ("-Infinity", None, None),
+        ("1e1000", None, None),
+        ("1" + "0" * 400, None, None),
+        ("253402300800000", None, None),
+    ],
+)
+async def test_collect_market_snapshots_normalizes_polymarket_book_epoch(wire_timestamp, seconds, utc):
+    book = (
+        '{"event_type":"book","asset_id":"a1","market":"m",'
+        '"bids":[[0.4,10]],"asks":[[0.6,10]],'
+        f'"timestamp":{wire_timestamp}}}'
+    )
+    [snapshot] = await collect_market_snapshots(
+        ["a1"], max_updates=1, heartbeat_interval=None, reconnect_attempts=0,
+        connect_factory=lambda _: FakeWebSocket([book]),
+    )
+    assert snapshot["best_bid"] == 0.4
+    assert snapshot["timestamp_seconds"] == seconds
+    assert snapshot["datetime_utc"] == utc
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tick_before_book", [False, True])
+async def test_collect_market_snapshots_ignores_conflicting_tick_market(tick_before_book):
+    book = {
+        "event_type": "book", "asset_id": "a1", "market": "m",
+        "bids": [["0.4", "10"]], "asks": [["0.6", "10"]],
+    }
+    wrong_tick = {
+        "event_type": "tick_size_change", "asset_id": "a1", "market": "other",
+        "new_tick_size": "0.001",
+    }
+    messages = (
+        [wrong_tick, book] if tick_before_book
+        else [{**book, "tick_size": "0.01"}, wrong_tick, book]
+    )
+    snapshots = await collect_market_snapshots(
+        ["a1"], max_updates=len(messages), heartbeat_interval=None, reconnect_attempts=0,
+        connect_factory=lambda _: FakeWebSocket([json.dumps(message) for message in messages]),
+    )
+    assert [snapshot["event_type"] for snapshot in snapshots] == ["book"] * (len(messages) - 1)
+    assert all(snapshot["market"] == "m" for snapshot in snapshots)
+    assert all(snapshot["valid_state"] and snapshot["book_integrity_valid"] for snapshot in snapshots)
+    expected_tick = None if tick_before_book else 0.01
+    assert all(snapshot["tick_size"] == expected_tick for snapshot in snapshots)
+    if tick_before_book:
+        assert snapshots[0]["tick_observation"] is None
+
+
+def test_apply_market_message_never_carries_tick_to_a_different_market():
+    states = {"a1": MarketBookState("a1")}
+    book = {
+        "event_type": "book", "asset_id": "a1", "market": "m",
+        "bids": [["0.4", "10"]], "asks": [["0.6", "10"]],
+    }
+    apply_market_message(states, book)
+    [tick] = apply_market_message(states, {
+        "event_type": "tick_size_change", "asset_id": "a1", "market": "m",
+        "new_tick_size": "0.001",
+    })
+    assert tick.tick_size == 0.001
+
+    [next_book] = apply_market_message(states, {**book, "market": "other"})
+    assert next_book.market == "other" and next_book.book_integrity_valid
+    assert next_book.tick_size is None and next_book.tick_observation is None
+
+
 def test_apply_market_message_keeps_independent_asset_state() -> None:
     states = {"a1": MarketBookState("a1"), "a2": MarketBookState("a2")}
     snapshots = apply_market_message(
@@ -995,22 +1074,26 @@ def test_apply_market_message_observes_tick_without_refreshing_the_ladder() -> N
     )[0]
     before_tick = deepcopy(states["a1"])
     sibling = deepcopy(states["a2"])
-    [changed] = apply_market_message(
-        states,
-        {
-            "event_type": "tick_size_change",
-            "asset_id": "a1",
-            "market": "0xabc",
-            "new_tick_size": "0.01",
-            "timestamp": "1200",
-            "hash": "ignored",
-        },
-    )
+    tick = {
+        "event_type": "tick_size_change",
+        "asset_id": "a1",
+        "market": "0xabc",
+        "new_tick_size": "0.01",
+        "timestamp": "1200",
+        "hash": "ignored",
+    }
+    assert apply_market_message(
+        states, {**tick, "asset_id": "unsubscribed"}, allowed_asset_ids=states.keys(),
+    ) == []
+    assert set(states) == {"a1", "a2"}
+    assert states["a1"] == before_tick
+    [changed] = apply_market_message(states, tick, allowed_asset_ids=states.keys())
 
     assert zero_size.best_bid == pytest.approx(0.4)
     assert zero_size.bid_depth == 1
     assert changed.event_type == "tick_size_change"
     assert changed.tick_size == 0.01
+    assert changed.valid_state and changed.book_integrity_valid
     assert changed.tick_observation.status == "valid"
     assert changed.tick_observation.source_timestamp == "1200"
     assert changed.timestamp == zero_size.timestamp == "1100"
@@ -1019,6 +1102,19 @@ def test_apply_market_message_observes_tick_without_refreshing_the_ladder() -> N
     assert states["a1"].bids == before_tick.bids
     assert states["a1"].asks == before_tick.asks
     assert states["a2"] == sibling
+
+    states["a1"].mark_reconnect()
+    [reconnected] = apply_market_message(states, {
+        "event_type": "book",
+        "asset_id": "a1",
+        "market": "0xabc",
+        "bids": [["0.40", "10"]],
+        "asks": [["0.60", "4"]],
+    })
+    assert reconnected.reconnect_count == 1
+    assert reconnected.valid_state and reconnected.book_integrity_valid
+    assert reconnected.tick_size is None and reconnected.tick_observation is None
+    assert reconnected.minimum_order_size is None and reconnected.minimum_order_size_observation is None
 
 
 @pytest.mark.parametrize("field", [{}, *({"new_tick_size": v} for v in (

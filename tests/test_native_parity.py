@@ -151,6 +151,27 @@ def test_identity_resolution_and_invalid_grace_evidence(monkeypatch):
     assert pair.feed.health("a").reason == "market_resolved"
 
 
+@pytest.mark.parametrize("tick_before_book", [False, True])
+def test_managed_polymarket_tick_market_conflict_invalidates_book(monkeypatch, tick_before_book):
+    replay = Replay("polymarket", ["a"], monkeypatch)
+    book = dict(snapshot("polymarket"), tick_size="0.01")
+    wrong_tick = {
+        "event_type": "tick_size_change", "asset_id": "a", "market": "foreign",
+        "new_tick_size": "0.001",
+    }
+    if tick_before_book:
+        replay.send(wrong_tick)
+        replay.send(book)
+    else:
+        replay.send(book)
+        assert replay.feed.health("a").usable
+        replay.send(wrong_tick)
+
+    assert not replay.feed.health("a").usable
+    assert replay.feed.health("a").reason == "market_identity_changed"
+    assert replay.feed.book("a") is None
+
+
 @pytest.mark.asyncio
 async def test_same_snapshot_send_barrier(monkeypatch):
     replay = Replay("polymarket", ["a"], monkeypatch)

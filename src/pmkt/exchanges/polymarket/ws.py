@@ -372,6 +372,14 @@ class MarketBookState:
             timestamp = change.get("timestamp")
         received = time.monotonic_ns()
         tick_change = event_type == "tick_size_change"
+        if not tick_change:
+            market = str(message.get("market") or self.market or "")
+            if self.market and market != self.market:
+                self.tick_size = None
+                self.tick_observation = None
+            self.market = market
+            self.timestamp = timestamp
+            self.last_received_at_monotonic_ns = received
         if tick is not None:
             self.tick_size, status = tick
             self.tick_observation = MarketConstraintObservation(
@@ -383,10 +391,6 @@ class MarketBookState:
             self.minimum_order_size_observation = MarketConstraintObservation(
                 status, timestamp, received, message.get("min_order_size"),
             )
-        if not tick_change:
-            self.market = str(message.get("market") or self.market or "")
-            self.timestamp = timestamp
-            self.last_received_at_monotonic_ns = received
         self.last_event_type = event_type
         return self.snapshot(event_type=event_type)
 
@@ -471,8 +475,12 @@ def apply_market_message(
         state = _state_for(states, asset_id)
         if state is None:
             return []
-        return [state.apply_book(message) if event_type == "book"
-                else state.apply_tick_size_change(message)]
+        if event_type == "book":
+            return [state.apply_book(message)]
+        # A named tick needs corroborating market identity from the local book.
+        if message.get("market") not in (None, "", state.market):
+            return []
+        return [state.apply_tick_size_change(message)]
 
     if event_type == "price_change":
         snapshots_by_asset: dict[str, MarketStreamSnapshot] = {}
