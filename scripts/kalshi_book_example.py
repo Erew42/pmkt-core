@@ -63,7 +63,7 @@ async def main() -> None:
                 "bid": [book.bids[0].price, book.bids[0].quantity],
                 "ask": [book.asks[0].price, book.asks[0].quantity],
                 "quantity_unit": book.quantity_unit,
-                "request_count": len(book.observations),
+                "request_count": len(book.provenance.observations),
             },
             sort_keys=True,
         )

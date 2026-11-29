@@ -312,9 +312,8 @@ independently of the constraints. The request
 observation gives receipt time, `exchange_timestamp_utc` gives the book's
 source timestamp when supplied, and the request-linked raw response preserves
 the constraint fields. The time of the last constraint change remains unknown.
-Gamma and CLOB constraint-bearing
-workflows decode fractional JSON numbers in retained evidence as `Decimal`
-to preserve the venue's precision. [CLOB order size and tick](https://docs.polymarket.com/trading/place-orders)
+The typed constraints retain the precision of numeric wire values. Raw
+attachments keep standard JSON-compatible types. [CLOB order size and tick](https://docs.polymarket.com/trading/place-orders)
 
 Fetch sampled CLOB prices for one selected outcome token with an explicit UTC
 window and sampling request:

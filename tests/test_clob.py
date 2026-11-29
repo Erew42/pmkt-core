@@ -97,7 +97,7 @@ async def test_get_book_exposes_exact_constraints_with_source_evidence(tick: str
     assert book.exchange_timestamp_utc == datetime.fromtimestamp(1700000000, tz=timezone.utc)
     assert evidence.request_id == observation.request_id
     assert evidence.payload["tick_size"] == tick
-    assert evidence.payload["min_order_size"] == Decimal(wire_size)
+    assert json.loads(json.dumps(evidence.payload))["min_order_size"] == float(wire_size)
 
 
 @pytest.mark.parametrize("tick", ["NaN", "Infinity", "0", "-0.01", "2", True, "invalid"])

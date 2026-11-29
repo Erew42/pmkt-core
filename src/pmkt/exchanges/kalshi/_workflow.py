@@ -437,8 +437,8 @@ def normalize_kalshi_workflow_book(
     book_observation = observations[-1]
     raw_responses = [RawResponseEvidence(book_observation.request_id, payload)]
     if "price_ranges" in market.native_payload:
-        raw_responses.insert(
-            0, RawResponseEvidence(market.observation.request_id, market.native_payload)
+        raw_responses.append(
+            RawResponseEvidence(market.observation.request_id, market.native_payload)
         )
     return BookSnapshot(
         provenance=ResultProvenance(

@@ -1,4 +1,5 @@
 from decimal import Decimal
+import json
 
 from pmkt.records import PolymarketMarketRef
 import httpx
@@ -71,6 +72,7 @@ async def test_gamma_detail_and_discovery_expose_constraints_and_aliases(
     tick: str, expected_tick: Decimal | None,
 ) -> None:
     fields = {
+        "liquidityNum": 123.45,
         "orderPriceMinTickSize": tick,
         "order_price_min_tick_size": float(tick),
         "order_min_size": "3.125",
@@ -96,6 +98,7 @@ async def test_gamma_detail_and_discovery_expose_constraints_and_aliases(
         assert market.observed_at_utc == market.observation.received_at_utc
         assert market.updated_at == fields["updatedAt"]
         assert market.native_payload["orderPriceMinTickSize"] == tick
+        assert json.loads(json.dumps(market.native_payload))["liquidityNum"] == 123.45
 
 
 async def test_gamma_does_not_promote_conflicting_constraint_aliases() -> None:

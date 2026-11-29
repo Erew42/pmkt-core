@@ -375,7 +375,7 @@ async def test_market_and_book_expose_kalshi_price_ranges_with_market_provenance
     metadata, orderbook = book.provenance.observations
     assert metadata.received_at_utc is not None
     assert metadata.endpoint_template == "/markets/{ticker}"
-    raw_market, raw_book = book.provenance.raw_responses
+    raw_book, raw_market = book.provenance.raw_responses
     assert raw_market.request_id == metadata.request_id
     assert raw_market.payload["price_ranges"] == ranges
     assert raw_market.payload["updated_time"] == row["updated_time"]

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from copy import deepcopy
 from datetime import datetime, timezone
 from decimal import Decimal
 import json
@@ -203,7 +202,7 @@ def normalize_gamma_market(
         created_at=_optional_text_alias(payload, "createdAt", "created_at"),
         updated_at=_optional_text_alias(payload, "updatedAt", "updated_at"),
         issues=tuple(issues),
-        native_payload=deepcopy(payload),
+        native_payload=_json_evidence(payload),
         polymarket_constraints=_polymarket_constraints(
             payload,
             tick_keys=("orderPriceMinTickSize", "order_price_min_tick_size"),
@@ -529,7 +528,7 @@ def normalize_clob_book(
             observations=(observation,),
             interpretation_id=POLYMARKET_CLOB_BOOK_INTERPRETATION_ID,
             package_version=__version__,
-            raw_responses=(RawResponseEvidence(observation.request_id, payload),),
+            raw_responses=(RawResponseEvidence(observation.request_id, _json_evidence(payload)),),
         ),
         instrument=instrument,
         bids=returned_bids,
@@ -557,6 +556,15 @@ def normalize_clob_book(
             size_unit="shares",
         ),
     )
+
+
+def _json_evidence(value: Any) -> Any:
+    """Copy decoded JSON, preserving the public raw payload's ordinary numeric types."""
+    if isinstance(value, dict):
+        return {key: _json_evidence(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_json_evidence(item) for item in value]
+    return float(value) if isinstance(value, Decimal) else value
 
 
 def _polymarket_constraints(
