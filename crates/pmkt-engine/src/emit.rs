@@ -50,6 +50,13 @@ pub struct Receive<'a> {
 }
 
 fn binary(value: D) -> f64 {
+    let coefficient = value.coefficient();
+    let scale = value.scale();
+    // Both operands are exact through these bounds (5^22 fits in 53 bits),
+    // so division rounds only once, just like parsing the decimal.
+    if coefficient.unsigned_abs() <= (1 << 53) && scale <= 22 {
+        return coefficient as f64 / 10_u128.pow(scale) as f64;
+    }
     value
         .to_string()
         .parse()
@@ -497,4 +504,32 @@ fn depth_batch(version: Version, rows: &[Depth]) -> Result<RecordBatch> {
         );
     }
     c.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{D, binary};
+
+    #[test]
+    fn emitted_decimals_match_correctly_rounded_binary64() {
+        let limit = 1_i128 << 53;
+        for coefficient in [
+            i128::MIN,
+            -limit - 1,
+            -limit,
+            -3,
+            0,
+            1,
+            limit - 1,
+            limit,
+            limit + 1,
+            i128::MAX,
+        ] {
+            for scale in 0..=D::MAX_SCALE {
+                let value = D::new(coefficient, scale).unwrap();
+                let expected: f64 = value.to_string().parse().unwrap();
+                assert_eq!(binary(value).to_bits(), expected.to_bits(), "{value}");
+            }
+        }
+    }
 }
