@@ -268,7 +268,7 @@ class BookRecorder:
             {
                 **self.common(instrument, source=source),
                 "kind": kind,
-                "details_json": json_text(details),
+                "details_json": encode_message(dict(details)),
             },
         )
 

@@ -874,6 +874,7 @@ async def test_collect_market_snapshots_applies_book_and_price_changes() -> None
         ),
         json.dumps({"event_type": "tick_size_change", "asset_id": "a1",
                     "new_tick_size": "0.0025", "timestamp": "1766789472000"}),
+        '{"event_type":"tick_size_change","asset_id":"a1","new_tick_size":1.00000000000000001}',
     ]
     fake = FakeWebSocket(messages)
 
@@ -889,7 +890,7 @@ async def test_collect_market_snapshots_applies_book_and_price_changes() -> None
         connect_factory=connect_factory,
     )
 
-    assert len(snapshots) == 3
+    assert len(snapshots) == 4
     assert snapshots[0]["event_type"] == "book"
     assert snapshots[0]["best_bid"] == 0.48
     assert snapshots[0]["best_ask"] == 0.52
@@ -903,6 +904,9 @@ async def test_collect_market_snapshots_applies_book_and_price_changes() -> None
     assert snapshots[2]["tick_size"] == 0.0025
     assert snapshots[2]["timestamp"] == snapshots[1]["timestamp"]
     assert snapshots[2]["tick_observation"]["source_timestamp"] == "1766789472000"
+    assert snapshots[3]["tick_size"] is None
+    assert snapshots[3]["tick_observation"]["status"] == "invalid"
+    assert json.loads(json.dumps(snapshots[3]))["tick_observation"]["raw_value"] == "1.00000000000000001"
 
 
 def test_apply_market_message_keeps_independent_asset_state() -> None:

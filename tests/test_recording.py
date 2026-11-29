@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from decimal import Decimal
 import json
 from pathlib import Path
 import sqlite3
@@ -451,6 +452,27 @@ async def test_strict_recording_persists_native_json_numbers(tmp_path, raw):
         assert messages == [book, tick, resolved]
     else:
         assert not (root / "raw_messages.jsonl").exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("raw", [False, True])
+async def test_recording_validates_exact_numeric_tick(tmp_path, raw):
+    tick = '{"event_type":"tick_size_change","asset_id":"a","new_tick_size":1.00000000000000001}'
+    socket = Socket([poly_book(), tick])
+    report = await record_feed(
+        ["a"], venue="polymarket", output_root=tmp_path,
+        options=RecordingOptions(raw_messages=raw), max_messages=2, heartbeat_interval=None,
+        connect_factory=lambda _: socket,
+    )
+    root = Path(report["run_dir"])
+    event, = (r for r in pq.read_table(root / "events.parquet").to_pylist()
+              if r["kind"] == "tick_size_change")
+    details = json.loads(event["details_json"], parse_float=Decimal)
+    assert details["tick_status"] == "invalid"
+    assert details["new_tick_size"] == Decimal("1.00000000000000001")
+    if raw:
+        line = (root / "raw_messages.jsonl").read_text().splitlines()[-1]
+        assert json.loads(line, parse_float=Decimal)["message"]["new_tick_size"] == details["new_tick_size"]
 
 
 @pytest.mark.asyncio

@@ -8,7 +8,7 @@ import inspect
 import json
 import logging
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from typing import (
     Any,
     AsyncIterator,
@@ -196,6 +196,25 @@ class MarketConstraintObservation:
     received_monotonic_ns: int
     raw_value: Any
 
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "status": self.status,
+            "source_timestamp": _constraint_json_value(self.source_timestamp),
+            "received_monotonic_ns": self.received_monotonic_ns,
+            "raw_value": _constraint_json_value(self.raw_value),
+        }
+
+
+def _constraint_json_value(value: Any) -> Any:
+    """Preserve exact decimal evidence in the JSON-compatible snapshot projection."""
+    if isinstance(value, Decimal):
+        return str(value)
+    if isinstance(value, dict):
+        return {key: _constraint_json_value(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_constraint_json_value(item) for item in value]
+    return value
+
 
 @dataclass
 class MarketStreamSnapshot:
@@ -251,7 +270,7 @@ class MarketStreamSnapshot:
             "asset_id": self.asset_id,
             "market": self.market,
             "event_type": self.event_type,
-            "timestamp": self.timestamp,
+            "timestamp": float(self.timestamp) if isinstance(self.timestamp, Decimal) else self.timestamp,
             "timestamp_seconds": self.timestamp_seconds,
             "datetime_utc": self.datetime_utc,
             "best_bid": self.best_bid,
@@ -268,10 +287,10 @@ class MarketStreamSnapshot:
             "tick_size": self.tick_size,
             "minimum_order_size": self.minimum_order_size,
             "tick_observation": (
-                asdict(self.tick_observation) if self.tick_observation is not None else None
+                self.tick_observation.as_dict() if self.tick_observation is not None else None
             ),
             "minimum_order_size_observation": (
-                asdict(self.minimum_order_size_observation)
+                self.minimum_order_size_observation.as_dict()
                 if self.minimum_order_size_observation is not None else None
             ),
             "valid_state": self.valid_state,
@@ -959,6 +978,7 @@ async def collect_market_snapshots(
 
         iterator = client.iter_messages(
             **retry_overrides,
+            decimal_numbers=True,
             on_reconnect=mark_reconnects,
         )
         while len(snapshots) < max_updates:

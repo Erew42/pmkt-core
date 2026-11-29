@@ -222,9 +222,6 @@ async def record_feed(
         if venue == "polymarket":
             return client.iter_messages(
                 fail_on_clean_close_exhausted=True, strict_decode=True,
-                # Preserve the recorder's JSON-number representation while
-                # validating frame structure strictly. Managed feeds keep Decimal.
-                decimal_numbers=False,
             )
         return client.iter_messages(
             fail_on_clean_close_exhausted=True, on_decode_error=decode_error
@@ -296,7 +293,7 @@ async def record_feed(
                 kind = str(message.get("event_type") or message.get("type") or "")
                 if venue == "polymarket" and kind == "tick_size_change":
                     view = views[0] if views else None
-                    details = json.loads(encode_message(message))
+                    details = dict(message)
                     if view is not None:
                         details["tick_status"] = view.tick_status
                     recorder.event(
@@ -316,7 +313,7 @@ async def record_feed(
                     }
                     if malformed:
                         recorder.event(
-                            "invalid_book_constraints", json.loads(encode_message(malformed)),
+                            "invalid_book_constraints", malformed,
                             instrument=view.instrument_id,
                             source={**source, "venue_time_utc": isoformat_source_timestamp(
                                 message.get("timestamp"), epoch_unit="milliseconds"

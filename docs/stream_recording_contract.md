@@ -335,6 +335,8 @@ these snapshots toward `max_updates`. On a tick event, `timestamp`, `quote_age_m
 and `last_book_hash` describe the existing depth. `tick_observation` describes
 the event that supplied the constraint, including its original source timestamp,
 local monotonic processing time in nanoseconds, and raw field value.
+The dictionary projection writes exact decimal constraint evidence as text.
+Recording event JSON preserves the source's distinction between numbers and strings.
 
 `tick_size` is the price increment in dollars and `minimum_order_size` is in
 contracts. A snapshot can supply either field and a tick change only supplies
