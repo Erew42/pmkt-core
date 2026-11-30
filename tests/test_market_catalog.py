@@ -731,40 +731,73 @@ async def test_older_discovery_rows_do_not_replace_a_newer_census_row(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("alias", ["updatedAt", "updated_at", "updated"])
+@pytest.mark.parametrize(
+    "epoch_scale", [None, 1, 1000], ids=["rfc3339", "seconds", "milliseconds"]
+)
 async def test_replayed_upsert_reads_every_updated_alias(
-    tmp_path: Path, alias: str
+    tmp_path: Path, epoch_scale: int | None
 ) -> None:
-    service = _catalog(tmp_path, pm_rows=[_pm("pm-a", created=NOW - timedelta(hours=2))])
-    edited = _pm("pm-a", created=NOW - timedelta(hours=2), question="Edited?")
-    del edited["updatedAt"]
-    edited[alias] = (NOW + timedelta(hours=1)).isoformat()
-    upserts = []
-    for _ in range(2):
-        result = await service.discover(
-            "polymarket",
-            client=FakeGamma(
-                {
-                    (False, None): {"markets": [edited], "next_cursor": ""},
-                    (True, None): {"markets": [], "next_cursor": ""},
-                }
-            ),
-            bootstrap_cutoff=NOW - timedelta(days=1),
-        )
-        upserts.append(result["counts"]["upsert"])
+    service = _catalog(tmp_path)
 
-    # The published upsert must replace the known row, so a replay is a no-op.
-    assert upserts == [1, 0]
+    async def discover(rows: list[dict[str, Any]], *, publish: bool = True) -> dict[str, Any]:
+        return await service.discover(
+            "polymarket",
+            client=FakeGamma({(False, None): {"markets": rows, "next_cursor": ""}}),
+            publish=publish,
+        )
+
+    def assert_published_markets(expected: list[dict[str, Any]]) -> None:
+        with duckdb.connect(database=":memory:") as connection:
+            register_catalog_views(connection, service.market_root)
+            rows = connection.execute(
+                "SELECT market_id, question, raw_json, raw_json_sha256 "
+                "FROM market_catalog_polymarket WHERE market_id IN (SELECT unnest(?)) "
+                "ORDER BY market_id",
+                [[row["id"] for row in expected]],
+            ).fetchall()
+        assert len(rows) == len(expected)
+        for (key, question, raw, digest), payload in zip(rows, expected):
+            assert (key, question, json.loads(raw)) == (payload["id"], payload["question"], payload)
+            assert digest == hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+    updated = NOW + timedelta(seconds=1)
+    older = NOW - timedelta(seconds=1)
+    value = updated.isoformat() if epoch_scale is None else int(updated.timestamp()) * epoch_scale
+    aliases = ("updatedAt", "updated_at", "updated")
+    originals = [_pm(f"pm-{index}") for index in range(len(aliases))]
+    # Earlier malformed aliases are skipped. A valid later alias must yield
+    # to the first parseable value, regardless of its representation.
+    edits = [
+        {
+            **row,
+            "question": "Edited?",
+            "updatedAt": str(int(older.timestamp())),
+            "updated_at": older.isoformat() if alias == "updatedAt" else "not-a-time",
+            "updated": older.isoformat(),
+            alias: value,
+        }
+        for row, alias in zip(originals, aliases)
+    ]
+    assert (await discover(originals))["counts"]["new"] == len(originals)
+    assert (await discover(edits))["counts"]["upsert"] == len(edits)
     for stream in ("kalshi-conventional", "kalshi-mve"):
-        await service.discover(stream, client=FakeKalshi({}))
+        await service.discover(stream, client=FakeKalshi())
+
+    promotion = service.promote_history()
+    assert promotion["promoted_rows"] == {"polymarket": len(originals), "kalshi": 0}
+    assert_published_markets(originals)
+
+    replay = await discover(edits)
     for _ in range(2):
         compacted = await service.compact_history(force=True)
         assert compacted["published"] is True
-        _path, manifest = service._history_manifest()
-        frame = pd.read_parquet(service._history_artifact_path(manifest, "polymarket"))
-        selected = frame.loc[frame["market_id"] == "pm-a"].iloc[0]
-        assert selected["question"] == "Edited?"
-        assert json.loads(selected["raw_json"])[alias] == edited[alias]
+        assert_published_markets(edits)
+    assert replay["counts"]["upsert"] == 0
+    assert replay["counts"]["unchanged_or_not_newer"] == len(edits)
+
+    # A slightly later RFC3339 update still wins after rebuilding from history.
+    later = _pm("pm-0", updated=updated + timedelta(seconds=1), question="Later edit?")
+    assert (await discover([later], publish=False))["counts"]["upsert"] == 1
 
 
 def test_missing_referenced_current_artifact_fails_closed(tmp_path: Path) -> None:

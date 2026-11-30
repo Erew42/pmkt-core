@@ -17,7 +17,11 @@ from pmkt.data.normalize import markets_dataframe
 from pmkt.data.storage.parquet import write_parquet
 
 from . import fs
-from .collect import _polymarket_updated_at_sql, kalshi_snapshot_dataframe
+from .collect import (
+    _polymarket_updated_at_sql,
+    _register_catalog_epoch_parser,
+    kalshi_snapshot_dataframe,
+)
 from .families import _kalshi_family_sql
 from .fs import (
     _artifact_from_staged,
@@ -85,6 +89,7 @@ def promote_history(service: MarketCatalogService) -> dict[str, Any]:
     )
     if not pm_candidates.empty:
         with duckdb.connect(database=":memory:") as connection:
+            _register_catalog_epoch_parser(connection)
             connection.register("candidates", pm_candidates)
             pm_new = connection.execute(
                 f"""
@@ -451,6 +456,7 @@ async def compact_history(
     staging.mkdir(parents=True)
     connection = duckdb.connect(database=":memory:")
     try:
+        _register_catalog_epoch_parser(connection)
         connection.execute(
             "CREATE TEMP VIEW pm_candidates AS "
             + " UNION ALL BY NAME ".join(pm_sources)

@@ -20,6 +20,7 @@ from .fs import (
     _quote_sql,
     _raw_key,
     iso_utc,
+    parse_timestamp,
     row_timestamp,
     utc_now,
 )
@@ -46,14 +47,27 @@ _KX_CREATED_KEYS = ("created_time", "created_ts", "created_at")
 _KX_UPDATED_KEYS = ("updated_time", "updated_ts", "updated_at")
 
 
-def _polymarket_updated_at_sql(raw_json_sql: str) -> str:
-    """Read the first parseable _PM_UPDATED_KEYS alias, as discovery observes it."""
-    parts = ", ".join(
-        f"try_cast(json_extract_string({raw_json_sql}, {_quote_sql('$.' + key)}) "
-        "AS TIMESTAMPTZ)"
-        for key in _PM_UPDATED_KEYS
+def _register_catalog_epoch_parser(connection: Any) -> None:
+    # Numeric epochs use discovery's exact unit, rounding and range rules.
+    connection.create_function(
+        "catalog_epoch_utc", parse_timestamp, ["DOUBLE"], "TIMESTAMPTZ",
+        null_handling="special",
     )
-    return f"coalesce({parts})"
+
+
+def _polymarket_updated_at_sql(raw_json_sql: str) -> str:
+    """Read the first parseable update, using the native cast for usual RFC3339 values."""
+    raw = f"CAST({raw_json_sql} AS VARCHAR)"
+    parts = []
+    for key in _PM_UPDATED_KEYS:
+        path = _quote_sql("$." + key)
+        parts.append(f"try_cast(json_extract_string({raw}, {path}) AS TIMESTAMPTZ)")
+        # Only a JSON number can be an epoch. A quoted number remains text.
+        parts.append(
+            f"CASE WHEN json_type({raw}, {path}) IN ('BIGINT', 'UBIGINT', 'DOUBLE') "
+            f"THEN catalog_epoch_utc(try_cast(json_extract({raw}, {path}) AS DOUBLE)) END"
+        )
+    return f"coalesce({', '.join(parts)})"
 
 
 

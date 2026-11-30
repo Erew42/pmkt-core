@@ -48,6 +48,7 @@ from .collect import (
     _PM_CREATED_KEYS,
     _PM_UPDATED_KEYS,
     _polymarket_updated_at_sql,
+    _register_catalog_epoch_parser,
     _collect_kalshi_pages,
     _dedupe_rows,
     collect_kalshi_current_family,
@@ -170,9 +171,8 @@ POLYMARKET_EVENT_CONTRACT_FIELDS: tuple[str, ...] = tuple(
     )
 )
 
-# Bump when the known-key table or contract hash changes so cached indexes are
-# rebuilt.
-KNOWN_KEY_INDEX_VERSION = "known_keys.v3"
+# Bump when the known-key table, timestamp parsing, or contract hash changes.
+KNOWN_KEY_INDEX_VERSION = "known_keys.v4"
 
 
 def _json_paths_sql(prefix: str, fields: Sequence[str]) -> str:
@@ -807,6 +807,7 @@ class MarketCatalogService:
             pm_path = self._history_artifact_path(history_manifest, "polymarket")
             kx_path = self._history_artifact_path(history_manifest, "kalshi")
         with duckdb.connect(str(temporary)) as connection:
+            _register_catalog_epoch_parser(connection)
             connection.execute(
                 "CREATE TABLE catalog_meta(key VARCHAR PRIMARY KEY, value VARCHAR NOT NULL)"
             )
