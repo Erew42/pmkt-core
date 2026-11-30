@@ -377,6 +377,8 @@ class MarketBookState:
             if self.market and market != self.market:
                 self.tick_size = None
                 self.tick_observation = None
+                self.minimum_order_size = None
+                self.minimum_order_size_observation = None
             self.market = market
             self.timestamp = timestamp
             self.last_received_at_monotonic_ns = received

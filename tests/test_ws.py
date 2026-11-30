@@ -988,6 +988,93 @@ def test_apply_market_message_never_carries_tick_to_a_different_market():
     assert next_book.tick_size is None and next_book.tick_observation is None
 
 
+def test_apply_market_message_never_carries_minimum_order_size_to_a_different_market():
+    states = {"a1": MarketBookState("a1")}
+    base = {
+        "event_type": "book", "asset_id": "a1",
+        "bids": [["0.4", "10"]], "asks": [["0.6", "10"]],
+    }
+    [first] = apply_market_message(states, {
+        **base, "market": "first", "timestamp": "1000",
+        "tick_size": "0.01", "min_order_size": "5",
+    })
+    assert first.minimum_order_size == 5.0
+    assert first.minimum_order_size_observation is not None
+    assert first.minimum_order_size_observation.status == "valid"
+    assert first.minimum_order_size_observation.source_timestamp == "1000"
+
+    [same_market] = apply_market_message(states, {
+        **base, "market": "first", "timestamp": "1500",
+    })
+    assert same_market.minimum_order_size == 5.0
+    assert same_market.minimum_order_size_observation is not None
+    assert same_market.minimum_order_size_observation.source_timestamp == "1000"
+
+    [rebound] = apply_market_message(states, {
+        **base, "market": "other", "timestamp": "2000",
+    })
+    assert rebound.market == "other" and rebound.valid_state and rebound.book_integrity_valid
+    assert rebound.tick_size is None and rebound.tick_observation is None
+    assert rebound.minimum_order_size is None
+    assert rebound.minimum_order_size_observation is None
+
+    [recovered] = apply_market_message(states, {
+        **base, "market": "other", "timestamp": "2500", "min_order_size": "2",
+    })
+    assert recovered.minimum_order_size == 2.0
+    assert recovered.minimum_order_size_observation is not None
+    assert recovered.minimum_order_size_observation.status == "valid"
+    assert recovered.minimum_order_size_observation.source_timestamp == "2500"
+
+    [retained] = apply_market_message(states, {
+        **base, "market": "other", "timestamp": "3000",
+    })
+    assert retained.minimum_order_size == 2.0
+    assert retained.minimum_order_size_observation is not None
+    assert retained.minimum_order_size_observation.source_timestamp == "2500"
+
+    [replaced] = apply_market_message(states, {
+        **base, "market": "third", "timestamp": "3500", "min_order_size": "7",
+    })
+    assert replaced.minimum_order_size == 7.0
+    assert replaced.minimum_order_size_observation is not None
+    assert replaced.minimum_order_size_observation.source_timestamp == "3500"
+
+    [nulled] = apply_market_message(states, {
+        **base, "market": "fourth", "timestamp": "4000", "min_order_size": None,
+    })
+    assert nulled.market == "fourth" and nulled.minimum_order_size is None
+    assert (
+        nulled.minimum_order_size_observation is None
+        or nulled.minimum_order_size_observation.status != "valid"
+    )
+
+
+@pytest.mark.asyncio
+async def test_collect_market_snapshots_never_carries_minimum_order_size_to_a_different_market():
+    base = {
+        "event_type": "book", "asset_id": "a1",
+        "bids": [["0.4", "10"]], "asks": [["0.6", "10"]],
+    }
+    messages = [
+        {
+            **base, "market": "first", "timestamp": "1000",
+            "tick_size": "0.01", "min_order_size": "5",
+        },
+        {**base, "market": "other", "timestamp": "2000"},
+    ]
+    snapshots = await collect_market_snapshots(
+        ["a1"], max_updates=2, heartbeat_interval=None, reconnect_attempts=0,
+        connect_factory=lambda _: FakeWebSocket([json.dumps(m) for m in messages]),
+    )
+    assert snapshots[0]["minimum_order_size"] == 5.0
+    second = snapshots[1]
+    assert second["market"] == "other" and second["valid_state"] and second["book_integrity_valid"]
+    assert second["tick_size"] is None and second["tick_observation"] is None
+    assert second["minimum_order_size"] is None
+    assert second["minimum_order_size_observation"] is None
+
+
 def test_apply_market_message_keeps_independent_asset_state() -> None:
     states = {"a1": MarketBookState("a1"), "a2": MarketBookState("a2")}
     snapshots = apply_market_message(
