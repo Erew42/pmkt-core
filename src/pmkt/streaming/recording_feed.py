@@ -79,6 +79,9 @@ class VenueBooks:
                 ),
                 venue_market_id=ticker if kalshi else book["market"],
                 source_book_update=book["source_update"],
+                metadata_only=book["metadata_only"],
+                tick_status=book["tick_status"],
+                minimum_status=book["minimum_status"],
             ))
         return views
 
@@ -219,9 +222,6 @@ async def record_feed(
         if venue == "polymarket":
             return client.iter_messages(
                 fail_on_clean_close_exhausted=True, strict_decode=True,
-                # Preserve the recorder's JSON-number representation while
-                # validating frame structure strictly. Managed feeds keep Decimal.
-                decimal_numbers=False,
             )
         return client.iter_messages(
             fail_on_clean_close_exhausted=True, on_decode_error=decode_error
@@ -268,9 +268,8 @@ async def record_feed(
                     reason = "feed_ended"
                     break
                 source = recorder.message(message)
-                recorder.observe_books(
-                    books.apply(message, recorder.source_sequence), source=source
-                )
+                views = books.apply(message, recorder.source_sequence)
+                recorder.observe_books(views, source=source)
                 trade = recording_trade(venue, message)
                 if trade is not None and trade["instrument_id"] in recorder.instruments:
                     native_id = trade["venue_trade_id"]
@@ -292,10 +291,37 @@ async def record_feed(
                             },
                         )
                 kind = str(message.get("event_type") or message.get("type") or "")
-                if kind in {
+                if venue == "polymarket" and kind == "tick_size_change":
+                    view = views[0] if views else None
+                    details = dict(message)
+                    if view is not None:
+                        details["tick_status"] = view.tick_status
+                    recorder.event(
+                        kind, details,
+                        instrument=view.instrument_id if view is not None else None,
+                        source={**source, "venue_time_utc": isoformat_source_timestamp(
+                            message.get("timestamp"), epoch_unit="milliseconds"
+                        )},
+                    )
+                elif venue == "polymarket" and kind == "book" and views:
+                    view = views[0]
+                    malformed = {
+                        name: message[name]
+                        for name, status in (("tick_size", view.tick_status),
+                                             ("min_order_size", view.minimum_status))
+                        if status == "invalid"
+                    }
+                    if malformed:
+                        recorder.event(
+                            "invalid_book_constraints", malformed,
+                            instrument=view.instrument_id,
+                            source={**source, "venue_time_utc": isoformat_source_timestamp(
+                                message.get("timestamp"), epoch_unit="milliseconds"
+                            )},
+                        )
+                elif kind in {
                     "market_resolved",
                     "new_market",
-                    "tick_size_change",
                     "market_lifecycle_v2",
                     "subscribed",
                     "error",

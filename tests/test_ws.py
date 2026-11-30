@@ -833,6 +833,7 @@ async def test_collect_market_snapshots_applies_book_and_price_changes() -> None
                 "bids": [{"price": "0.48", "size": "30"}],
                 "asks": [{"price": "0.52", "size": "20"}],
                 "timestamp": "1766789469000",
+                "tick_size": "0.005",
             }
         ),
         json.dumps(
@@ -871,6 +872,9 @@ async def test_collect_market_snapshots_applies_book_and_price_changes() -> None
                 "timestamp": "1766789471000",
             }
         ),
+        json.dumps({"event_type": "tick_size_change", "asset_id": "a1",
+                    "new_tick_size": "0.0025", "timestamp": "1766789472000"}),
+        '{"event_type":"tick_size_change","asset_id":"a1","new_tick_size":1.00000000000000001}',
     ]
     fake = FakeWebSocket(messages)
 
@@ -886,7 +890,7 @@ async def test_collect_market_snapshots_applies_book_and_price_changes() -> None
         connect_factory=connect_factory,
     )
 
-    assert len(snapshots) == 2
+    assert len(snapshots) == 4
     assert snapshots[0]["event_type"] == "book"
     assert snapshots[0]["best_bid"] == 0.48
     assert snapshots[0]["best_ask"] == 0.52
@@ -895,6 +899,180 @@ async def test_collect_market_snapshots_applies_book_and_price_changes() -> None
     assert snapshots[1]["best_bid"] == 0.49
     assert snapshots[1]["best_ask"] is None
     assert "empty_ask" in snapshots[1]["quality_flags"]
+    assert snapshots[0]["tick_size"] == 0.005
+    assert snapshots[2]["event_type"] == "tick_size_change"
+    assert snapshots[2]["tick_size"] == 0.0025
+    assert snapshots[2]["timestamp"] == snapshots[1]["timestamp"]
+    assert snapshots[2]["tick_observation"]["source_timestamp"] == "1766789472000"
+    assert snapshots[3]["tick_size"] is None
+    assert snapshots[3]["tick_observation"]["status"] == "invalid"
+    assert json.loads(json.dumps(snapshots[3]))["tick_observation"]["raw_value"] == "1.00000000000000001"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("wire_timestamp", "seconds", "utc"),
+    [
+        ("1766789469000.5", 1766789469.0005, "2025-12-26T22:51:09.000500+00:00"),
+        ("1.7667894690005e12", 1766789469.0005, "2025-12-26T22:51:09.000500+00:00"),
+        ("1766789469000", 1766789469.0, "2025-12-26T22:51:09+00:00"),
+        ('"1766789469000"', 1766789469.0, "2025-12-26T22:51:09+00:00"),
+        ('"1766789469000.5"', 1766789469.0005, "2025-12-26T22:51:09.000500+00:00"),
+        ("true", None, None),
+        ("NaN", None, None),
+        ("Infinity", None, None),
+        ("-Infinity", None, None),
+        ("1e1000", None, None),
+        ("1" + "0" * 400, None, None),
+        ("253402300800000", None, None),
+    ],
+)
+async def test_collect_market_snapshots_normalizes_polymarket_book_epoch(wire_timestamp, seconds, utc):
+    book = (
+        '{"event_type":"book","asset_id":"a1","market":"m",'
+        '"bids":[[0.4,10]],"asks":[[0.6,10]],'
+        f'"timestamp":{wire_timestamp}}}'
+    )
+    [snapshot] = await collect_market_snapshots(
+        ["a1"], max_updates=1, heartbeat_interval=None, reconnect_attempts=0,
+        connect_factory=lambda _: FakeWebSocket([book]),
+    )
+    assert snapshot["best_bid"] == 0.4
+    assert snapshot["timestamp_seconds"] == seconds
+    assert snapshot["datetime_utc"] == utc
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tick_before_book", [False, True])
+async def test_collect_market_snapshots_ignores_conflicting_tick_market(tick_before_book):
+    book = {
+        "event_type": "book", "asset_id": "a1", "market": "m",
+        "bids": [["0.4", "10"]], "asks": [["0.6", "10"]],
+    }
+    wrong_tick = {
+        "event_type": "tick_size_change", "asset_id": "a1", "market": "other",
+        "new_tick_size": "0.001",
+    }
+    messages = (
+        [wrong_tick, book] if tick_before_book
+        else [{**book, "tick_size": "0.01"}, wrong_tick, book]
+    )
+    snapshots = await collect_market_snapshots(
+        ["a1"], max_updates=len(messages), heartbeat_interval=None, reconnect_attempts=0,
+        connect_factory=lambda _: FakeWebSocket([json.dumps(message) for message in messages]),
+    )
+    assert [snapshot["event_type"] for snapshot in snapshots] == ["book"] * (len(messages) - 1)
+    assert all(snapshot["market"] == "m" for snapshot in snapshots)
+    assert all(snapshot["valid_state"] and snapshot["book_integrity_valid"] for snapshot in snapshots)
+    expected_tick = None if tick_before_book else 0.01
+    assert all(snapshot["tick_size"] == expected_tick for snapshot in snapshots)
+    if tick_before_book:
+        assert snapshots[0]["tick_observation"] is None
+
+
+def test_apply_market_message_never_carries_tick_to_a_different_market():
+    states = {"a1": MarketBookState("a1")}
+    book = {
+        "event_type": "book", "asset_id": "a1", "market": "m",
+        "bids": [["0.4", "10"]], "asks": [["0.6", "10"]],
+    }
+    apply_market_message(states, book)
+    [tick] = apply_market_message(states, {
+        "event_type": "tick_size_change", "asset_id": "a1", "market": "m",
+        "new_tick_size": "0.001",
+    })
+    assert tick.tick_size == 0.001
+
+    [next_book] = apply_market_message(states, {**book, "market": "other"})
+    assert next_book.market == "other" and next_book.book_integrity_valid
+    assert next_book.tick_size is None and next_book.tick_observation is None
+
+
+def test_apply_market_message_never_carries_minimum_order_size_to_a_different_market():
+    states = {"a1": MarketBookState("a1")}
+    base = {
+        "event_type": "book", "asset_id": "a1",
+        "bids": [["0.4", "10"]], "asks": [["0.6", "10"]],
+    }
+    [first] = apply_market_message(states, {
+        **base, "market": "first", "timestamp": "1000",
+        "tick_size": "0.01", "min_order_size": "5",
+    })
+    assert first.minimum_order_size == 5.0
+    assert first.minimum_order_size_observation is not None
+    assert first.minimum_order_size_observation.status == "valid"
+    assert first.minimum_order_size_observation.source_timestamp == "1000"
+
+    [same_market] = apply_market_message(states, {
+        **base, "market": "first", "timestamp": "1500",
+    })
+    assert same_market.minimum_order_size == 5.0
+    assert same_market.minimum_order_size_observation is not None
+    assert same_market.minimum_order_size_observation.source_timestamp == "1000"
+
+    [rebound] = apply_market_message(states, {
+        **base, "market": "other", "timestamp": "2000",
+    })
+    assert rebound.market == "other" and rebound.valid_state and rebound.book_integrity_valid
+    assert rebound.tick_size is None and rebound.tick_observation is None
+    assert rebound.minimum_order_size is None
+    assert rebound.minimum_order_size_observation is None
+
+    [recovered] = apply_market_message(states, {
+        **base, "market": "other", "timestamp": "2500", "min_order_size": "2",
+    })
+    assert recovered.minimum_order_size == 2.0
+    assert recovered.minimum_order_size_observation is not None
+    assert recovered.minimum_order_size_observation.status == "valid"
+    assert recovered.minimum_order_size_observation.source_timestamp == "2500"
+
+    [retained] = apply_market_message(states, {
+        **base, "market": "other", "timestamp": "3000",
+    })
+    assert retained.minimum_order_size == 2.0
+    assert retained.minimum_order_size_observation is not None
+    assert retained.minimum_order_size_observation.source_timestamp == "2500"
+
+    [replaced] = apply_market_message(states, {
+        **base, "market": "third", "timestamp": "3500", "min_order_size": "7",
+    })
+    assert replaced.minimum_order_size == 7.0
+    assert replaced.minimum_order_size_observation is not None
+    assert replaced.minimum_order_size_observation.source_timestamp == "3500"
+
+    [nulled] = apply_market_message(states, {
+        **base, "market": "fourth", "timestamp": "4000", "min_order_size": None,
+    })
+    assert nulled.market == "fourth" and nulled.minimum_order_size is None
+    assert (
+        nulled.minimum_order_size_observation is None
+        or nulled.minimum_order_size_observation.status != "valid"
+    )
+
+
+@pytest.mark.asyncio
+async def test_collect_market_snapshots_never_carries_minimum_order_size_to_a_different_market():
+    base = {
+        "event_type": "book", "asset_id": "a1",
+        "bids": [["0.4", "10"]], "asks": [["0.6", "10"]],
+    }
+    messages = [
+        {
+            **base, "market": "first", "timestamp": "1000",
+            "tick_size": "0.01", "min_order_size": "5",
+        },
+        {**base, "market": "other", "timestamp": "2000"},
+    ]
+    snapshots = await collect_market_snapshots(
+        ["a1"], max_updates=2, heartbeat_interval=None, reconnect_attempts=0,
+        connect_factory=lambda _: FakeWebSocket([json.dumps(m) for m in messages]),
+    )
+    assert snapshots[0]["minimum_order_size"] == 5.0
+    second = snapshots[1]
+    assert second["market"] == "other" and second["valid_state"] and second["book_integrity_valid"]
+    assert second["tick_size"] is None and second["tick_observation"] is None
+    assert second["minimum_order_size"] is None
+    assert second["minimum_order_size_observation"] is None
 
 
 def test_apply_market_message_keeps_independent_asset_state() -> None:
@@ -949,45 +1127,106 @@ def test_apply_market_message_does_not_allocate_unowned_asset_state() -> None:
     assert set(states) == {"owned"}
 
 
-def test_apply_market_message_recomputes_levels_and_ignores_tick_observation() -> None:
-    states = {"a1": MarketBookState("a1")}
+def test_apply_market_message_observes_tick_without_refreshing_the_ladder() -> None:
+    states = {asset: MarketBookState(asset) for asset in ("a1", "a2")}
 
-    apply_market_message(
-        states,
-        {
+    for asset, tick in (("a1", "0.005"), ("a2", "0.0025")):
+        original = apply_market_message(states, {
             "event_type": "book",
-            "asset_id": "a1",
+            "asset_id": asset,
             "market": "0xabc",
+            "timestamp": "1000",
+            "hash": "h1",
+            "tick_size": tick,
+            "min_order_size": "5",
             "bids": [["0.40", "10"], ["0.50", "5"]],
             "asks": [["0.60", "4"]],
-        },
-    )
+        })[0]
+        assert original.tick_size == float(tick)
+        assert original.minimum_order_size == 5
+        assert original.tick_observation.status == "valid"
+        assert original.tick_observation.source_timestamp == "1000"
+        assert original.tick_observation.received_monotonic_ns == states[asset].last_received_at_monotonic_ns
+
     zero_size = apply_market_message(
         states,
         {
             "event_type": "price_change",
             "market": "0xabc",
+            "timestamp": "1100",
             "price_changes": [
                 {"asset_id": "a1", "price": "0.50", "size": "0", "side": "BUY"}
             ],
         },
     )[0]
     before_tick = deepcopy(states["a1"])
-    tick_snapshots = apply_market_message(
-        states,
-        {
-            "event_type": "tick_size_change",
-            "asset_id": "a1",
-            "market": "0xabc",
-            "new_tick_size": "0.01",
-        },
-    )
+    sibling = deepcopy(states["a2"])
+    tick = {
+        "event_type": "tick_size_change",
+        "asset_id": "a1",
+        "market": "0xabc",
+        "new_tick_size": "0.01",
+        "timestamp": "1200",
+        "hash": "ignored",
+    }
+    assert apply_market_message(
+        states, {**tick, "asset_id": "unsubscribed"}, allowed_asset_ids=states.keys(),
+    ) == []
+    assert set(states) == {"a1", "a2"}
+    assert states["a1"] == before_tick
+    [changed] = apply_market_message(states, tick, allowed_asset_ids=states.keys())
 
     assert zero_size.best_bid == pytest.approx(0.4)
     assert zero_size.bid_depth == 1
-    assert tick_snapshots == []
-    assert states["a1"] == before_tick
-    assert states["a1"].best_ask == Decimal("0.6")
+    assert changed.event_type == "tick_size_change"
+    assert changed.tick_size == 0.01
+    assert changed.valid_state and changed.book_integrity_valid
+    assert changed.tick_observation.status == "valid"
+    assert changed.tick_observation.source_timestamp == "1200"
+    assert changed.timestamp == zero_size.timestamp == "1100"
+    assert changed.last_book_hash == zero_size.last_book_hash == "h1"
+    assert states["a1"].last_received_at_monotonic_ns == before_tick.last_received_at_monotonic_ns
+    assert states["a1"].bids == before_tick.bids
+    assert states["a1"].asks == before_tick.asks
+    assert states["a2"] == sibling
+
+    states["a1"].mark_reconnect()
+    [reconnected] = apply_market_message(states, {
+        "event_type": "book",
+        "asset_id": "a1",
+        "market": "0xabc",
+        "bids": [["0.40", "10"]],
+        "asks": [["0.60", "4"]],
+    })
+    assert reconnected.reconnect_count == 1
+    assert reconnected.valid_state and reconnected.book_integrity_valid
+    assert reconnected.tick_size is None and reconnected.tick_observation is None
+    assert reconnected.minimum_order_size is None and reconnected.minimum_order_size_observation is None
+
+
+@pytest.mark.parametrize("field", [{}, *({"new_tick_size": v} for v in (
+    None, "-0.01", "0", "2", "NaN", "Infinity", "oops", {"invalid": "tick"},
+))])
+def test_polymarket_invalid_tick_has_separate_evidence_and_can_refresh(field) -> None:
+    state = MarketBookState("a")
+    depth = {"bids": [["0.4", "2"]], "asks": [["0.6", "3"]]}
+    state.apply_book({**depth, "tick_size": "0.005"})
+    changed = state.apply_tick_size_change({"timestamp": "2000", **field})
+    assert changed.tick_size is None
+    assert changed.tick_observation.status == ("invalid" if field else "missing")
+    assert changed.tick_observation.raw_value == field.get("new_tick_size")
+    assert changed.tick_observation.source_timestamp == "2000"
+    assert changed.valid_state and changed.book_integrity_valid and not changed.quality_flags
+
+    state.mark_reconnect()
+    omitted = state.apply_book(depth)
+    assert omitted.tick_size is None and omitted.tick_observation is None
+    assert omitted.valid_state and omitted.book_integrity_valid
+    refreshed = state.apply_book({**depth, "tick_size": "0.0025"})
+    assert refreshed.tick_size == 0.0025 and refreshed.tick_observation.status == "valid"
+    malformed = state.apply_book({**depth, "tick_size": "2"})
+    assert malformed.tick_size is None and malformed.tick_observation.status == "invalid"
+    assert malformed.valid_state and malformed.book_integrity_valid
 
 
 def test_market_price_change_before_book_is_invalid() -> None:
@@ -1037,12 +1276,6 @@ def test_market_crossed_book_sets_quality_flag() -> None:
             "market": "0xabc",
             "price": "0.51",
             "size": "2",
-        },
-        {
-            "event_type": "tick_size_change",
-            "asset_id": "a1",
-            "market": "0xabc",
-            "new_tick_size": "0.01",
         },
         {"event_type": "new_market", "asset_id": "a1", "market": "0xabc"},
         {"event_type": "market_resolved", "market": "0xabc"},

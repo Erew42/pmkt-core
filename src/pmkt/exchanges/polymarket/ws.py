@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+from copy import deepcopy
 from decimal import Decimal
 import inspect
 import json
@@ -186,6 +187,35 @@ def decode_market_messages(
 
 
 
+@dataclass(frozen=True)
+class MarketConstraintObservation:
+    """Evidence for one Polymarket constraint in the current connection."""
+
+    status: Literal["valid", "invalid", "missing"]
+    source_timestamp: Any
+    received_monotonic_ns: int
+    raw_value: Any
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "status": self.status,
+            "source_timestamp": _constraint_json_value(self.source_timestamp),
+            "received_monotonic_ns": self.received_monotonic_ns,
+            "raw_value": _constraint_json_value(self.raw_value),
+        }
+
+
+def _constraint_json_value(value: Any) -> Any:
+    """Preserve exact decimal evidence in the JSON-compatible snapshot projection."""
+    if isinstance(value, Decimal):
+        return str(value)
+    if isinstance(value, dict):
+        return {key: _constraint_json_value(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_constraint_json_value(item) for item in value]
+    return value
+
+
 @dataclass
 class MarketStreamSnapshot:
     asset_id: str
@@ -209,6 +239,9 @@ class MarketStreamSnapshot:
     last_book_hash: str | None = None
     quote_age_ms: int | None = None
     reconnect_count: int = 0
+    minimum_order_size: float | None = None
+    tick_observation: MarketConstraintObservation | None = None
+    minimum_order_size_observation: MarketConstraintObservation | None = None
 
     @property
     def spread(self) -> float | None:
@@ -237,7 +270,7 @@ class MarketStreamSnapshot:
             "asset_id": self.asset_id,
             "market": self.market,
             "event_type": self.event_type,
-            "timestamp": self.timestamp,
+            "timestamp": float(self.timestamp) if isinstance(self.timestamp, Decimal) else self.timestamp,
             "timestamp_seconds": self.timestamp_seconds,
             "datetime_utc": self.datetime_utc,
             "best_bid": self.best_bid,
@@ -252,6 +285,14 @@ class MarketStreamSnapshot:
             "last_trade_size": self.last_trade_size,
             "last_trade_side": self.last_trade_side,
             "tick_size": self.tick_size,
+            "minimum_order_size": self.minimum_order_size,
+            "tick_observation": (
+                self.tick_observation.as_dict() if self.tick_observation is not None else None
+            ),
+            "minimum_order_size_observation": (
+                self.minimum_order_size_observation.as_dict()
+                if self.minimum_order_size_observation is not None else None
+            ),
             "valid_state": self.valid_state,
             "book_integrity_valid": self.book_integrity_valid,
             "quality_flags": list(self.quality_flags),
@@ -284,6 +325,9 @@ class MarketBookState:
     last_hash: str | None = None
     last_received_at_monotonic_ns: int | None = None
     reconnect_count: int = 0
+    minimum_order_size: float | None = None
+    tick_observation: MarketConstraintObservation | None = None
+    minimum_order_size_observation: MarketConstraintObservation | None = None
 
     @property
     def book_integrity_valid(self) -> bool:
@@ -313,18 +357,42 @@ class MarketBookState:
             last_book_hash=self.last_hash,
             quote_age_ms=quote_age_ms,
             reconnect_count=self.reconnect_count,
+            minimum_order_size=self.minimum_order_size,
+            tick_observation=deepcopy(self.tick_observation),
+            minimum_order_size_observation=deepcopy(self.minimum_order_size_observation),
         )
 
     def _apply(
         self, message: dict[str, Any], event_type: str,
         change: dict[str, Any] | None = None,
     ) -> MarketStreamSnapshot:
-        _native.update_market_book(self, event_type, message, change)
-        self.market = str(message.get("market") or self.market or "")
-        self.timestamp = message.get("timestamp")
-        if self.timestamp is None and change is not None:
-            self.timestamp = change.get("timestamp")
-        self.last_received_at_monotonic_ns = time.monotonic_ns()
+        tick, minimum = _native.update_market_book(self, event_type, message, change)
+        timestamp = message.get("timestamp")
+        if timestamp is None and change is not None:
+            timestamp = change.get("timestamp")
+        received = time.monotonic_ns()
+        tick_change = event_type == "tick_size_change"
+        if not tick_change:
+            market = str(message.get("market") or self.market or "")
+            if self.market and market != self.market:
+                self.tick_size = None
+                self.tick_observation = None
+                self.minimum_order_size = None
+                self.minimum_order_size_observation = None
+            self.market = market
+            self.timestamp = timestamp
+            self.last_received_at_monotonic_ns = received
+        if tick is not None:
+            self.tick_size, status = tick
+            self.tick_observation = MarketConstraintObservation(
+                status, timestamp, received,
+                message.get("new_tick_size" if tick_change else "tick_size"),
+            )
+        if minimum is not None:
+            self.minimum_order_size, status = minimum
+            self.minimum_order_size_observation = MarketConstraintObservation(
+                status, timestamp, received, message.get("min_order_size"),
+            )
         self.last_event_type = event_type
         return self.snapshot(event_type=event_type)
 
@@ -361,12 +429,15 @@ class MarketBookState:
         self.best_bid = None
         self.best_ask = None
         self.tick_size = None
+        self.minimum_order_size = None
+        self.tick_observation = None
+        self.minimum_order_size_observation = None
+        self.timestamp = None
         self.valid_state = False
         self.initial_snapshot_received = False
         self.quality_flags = {"reconnect", "no_initial_snapshot"}
         self.last_received_at_monotonic_ns = None
         self.last_hash = None
-        self.last_book_hash = None
 
 
 def _state_for(
@@ -389,16 +460,14 @@ def apply_market_message(
     *,
     allowed_asset_ids: Collection[str] | None = None,
 ) -> list[MarketStreamSnapshot]:
-    """Apply only state-bearing market messages and return updated snapshots.
+    """Apply depth and tick observations and return instrument snapshots.
 
     Trade and lifecycle messages are observation evidence. They deliberately return
     no snapshots and cannot mutate local book state through this dispatcher.
     """
     event_type = str(message.get("event_type") or message.get("type") or "")
-    if event_type not in POLYMARKET_BOOK_EVENT_TYPES:
-        return []
 
-    if event_type == "book":
+    if event_type in {"book", "tick_size_change"}:
         asset_id = message.get("asset_id")
         if (
             allowed_asset_ids is not None
@@ -406,7 +475,14 @@ def apply_market_message(
         ):
             return []
         state = _state_for(states, asset_id)
-        return [state.apply_book(message)] if state is not None else []
+        if state is None:
+            return []
+        if event_type == "book":
+            return [state.apply_book(message)]
+        # A named tick needs corroborating market identity from the local book.
+        if message.get("market") not in (None, "", state.market):
+            return []
+        return [state.apply_tick_size_change(message)]
 
     if event_type == "price_change":
         snapshots_by_asset: dict[str, MarketStreamSnapshot] = {}
@@ -883,7 +959,7 @@ async def collect_market_snapshots(
     reconnect_attempts: int | None = cast("int | None", _UNSET_RECONNECTS),
     connect_factory: ConnectFactory | None = None,
 ) -> list[dict[str, Any]]:
-    """Collect a bounded set of market websocket snapshots."""
+    """Collect market snapshots, counting both depth and tick observations."""
     normalized_ids = _normalize_asset_ids(asset_ids)
     states = {
         asset_id: MarketBookState(asset_id=asset_id) for asset_id in normalized_ids
@@ -912,6 +988,7 @@ async def collect_market_snapshots(
 
         iterator = client.iter_messages(
             **retry_overrides,
+            decimal_numbers=True,
             on_reconnect=mark_reconnects,
         )
         while len(snapshots) < max_updates:
@@ -924,9 +1001,7 @@ async def collect_market_snapshots(
                 )
             except (StopAsyncIteration, asyncio.TimeoutError):
                 break
-            for snapshot in apply_market_message(states, message):
-                if snapshot.asset_id not in normalized_ids:
-                    continue
+            for snapshot in apply_market_message(states, message, allowed_asset_ids=states.keys()):
                 snapshots.append(snapshot.as_dict())
                 if len(snapshots) >= max_updates:
                     break
@@ -940,6 +1015,7 @@ __all__ = [
     "AsyncMarketWebSocketClient",
     "AsyncWebSocketClient",
     "MarketBookState",
+    "MarketConstraintObservation",
     "MarketStreamSnapshot",
     "POLYMARKET_BOOK_EVENT_TYPES",
     "WebSocketProtocolError",

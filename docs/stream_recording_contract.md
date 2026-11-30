@@ -49,6 +49,12 @@ size, side availability, or book validity.
 These observations are processed on arrival, independently of the depth timer.
 Deeper-level changes alone do not produce topbook rows.
 
+An accepted Polymarket tick change can produce a topbook with the revised tick
+and the existing ladder's source and receipt coordinates. Its own coordinates
+are in the `tick_size_change` event. Tick changes alone do not advance
+`latest_book_observation` or trigger immediate depth sampling. A later interval
+or stop sample can include the revised tick with the existing ladder coordinates.
+
 Record loss and restoration of book integrity immediately, including during
 quiet periods. A disconnected or invalid book must not continue to appear as a
 current valid quote. A missing side stays null. Initialization, structural
@@ -319,9 +325,38 @@ conflict; anonymous snapshots cannot clear it. Market resolution is terminal for
 validity across later snapshots and reconnects, including resolution routed by
 `asset_id`, `assets_ids`, `asset_ids` or the established market ID. A resolved
 ladder can still have valid book integrity; it cannot have a valid quote.
-After reconnect, tick size and minimum order size are unknown until each is
-observed on the new connection. A fresh ladder can have valid book integrity
-while these fields are unknown.
+
+## Polymarket WebSocket constraints
+
+`apply_market_message()` yields a `MarketStreamSnapshot` for a matching
+`tick_size_change` as soon as the message is applied. Use `allowed_asset_ids`
+to limit dispatch to subscribed tokens. `collect_market_snapshots()` counts
+these snapshots toward `max_updates`. On a tick event, `timestamp`, `quote_age_ms`
+and `last_book_hash` describe the existing depth. `tick_observation` describes
+the event that supplied the constraint, including its original source timestamp,
+local monotonic processing time in nanoseconds, and raw field value.
+The dictionary projection writes exact decimal constraint evidence as text.
+Recording event JSON preserves the source's distinction between numbers and strings.
+
+`tick_size` is the price increment in dollars and `minimum_order_size` is in
+contracts. A snapshot can supply either field and a tick change only supplies
+the tick. Each supplied constraint must parse as a positive, finite decimal
+within the book engine's supported precision. Ticks cannot exceed one dollar.
+`tick_observation` and
+`minimum_order_size_observation` report `valid`, `invalid`, or `missing`.
+An omitted `new_tick_size` reports `missing`; an explicit null or malformed value
+reports `invalid`. Both clear the normalized value. An omitted field on a full
+book leaves any observation from the same connection in place. Reconnecting
+clears both normalized values and their observations. `None` for the observation
+means the connection has supplied no evidence for that field.
+
+Book integrity and quote validity describe the ladder. An intact ladder can
+coexist with unknown or invalid constraints. With `raw_messages=False`, the
+recorder still keeps tick changes in `events.parquet`, with `tick_status` for
+changes addressed to recorded instruments. Invalid initial book fields are kept
+in `invalid_book_constraints` events. JSON-compatible raw values are retained as
+supplied. Nonfinite decoded numbers are stored as strings so the evidence is
+readable as JSON.
 
 ```python
 from pmkt.exchanges.polymarket import stream_order_book_data

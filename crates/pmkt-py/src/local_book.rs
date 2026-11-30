@@ -278,6 +278,17 @@ fn publish(state: &Object<'_>, book: &Book) -> PyResult<()> {
     state.setattr(intern!(py, "valid_state"), book.valid_state())
 }
 
+type ConstraintReading = (Option<f64>, &'static str);
+
+fn constraint_reading(field: Option<wire::Metadata>) -> Option<ConstraintReading> {
+    field.map(|field| {
+        let value = field
+            .value()
+            .map(|v| v.to_string().parse::<f64>().expect("finite decimal"));
+        (value, field.status())
+    })
+}
+
 #[pyfunction]
 #[pyo3(signature=(state,event_type,message,change=None))]
 pub fn update_market_book(
@@ -285,11 +296,21 @@ pub fn update_market_book(
     event_type: &str,
     message: &Bound<'_, PyDict>,
     change: Option<&Bound<'_, PyDict>>,
-) -> PyResult<()> {
+) -> PyResult<(Option<ConstraintReading>, Option<ConstraintReading>)> {
+    if event_type == "tick_size_change" {
+        let raw = message
+            .get_item("new_tick_size")?
+            .as_ref()
+            .map(|v| snapshot_value(v, 128))
+            .transpose()?;
+        let tick = polymarket::tick(raw.as_ref());
+        return Ok((constraint_reading(Some(tick)), None));
+    }
     let py = state.py();
     let mut prior = evidence(state)?;
     prior.hash = state.getattr(intern!(py, "last_hash"))?.extract()?;
     let mut book = Book::from_state(BookMode::Polymarket, "", prior);
+    let mut observed = [None; 2];
     let (bid, ask) = match event_type {
         "book" | "price_change" => {
             if !state.getattr(intern!(py, "asset_id"))?.is_truthy()? {
@@ -339,6 +360,7 @@ pub fn update_market_book(
                     Action::Absolute(action),
                 )
             };
+            observed = action.constraints();
             ladders.apply(&mut book, &action, None)?;
             let (b, a) = ladders.top(true)?;
             (b.as_ref().and_then(scaled), a.as_ref().and_then(scaled))
@@ -347,14 +369,6 @@ pub fn update_market_book(
             let mut bid = scaled(&state.getattr(intern!(py, "best_bid"))?);
             let mut ask = scaled(&state.getattr(intern!(py, "best_ask"))?);
             match event_type {
-                "tick_size_change" => {
-                    let tick = message.get_item("new_tick_size")?.as_ref().and_then(scaled);
-                    book.observe_local(&Action::Tick(tick), None, None);
-                    state.setattr(
-                        "tick_size",
-                        tick.map(|v| v.to_string().parse::<f64>().expect("finite decimal")),
-                    )?;
-                }
                 "new_market" | "market_resolved" => {
                     book.observe_local(
                         &Action::Lifecycle {
@@ -388,7 +402,9 @@ pub fn update_market_book(
     state.setattr(intern!(py, "best_bid"), convert(bid)?)?;
     state.setattr(intern!(py, "best_ask"), convert(ask)?)?;
     state.setattr(intern!(py, "last_hash"), book.venue_hash())?;
-    publish(state, &book)
+    publish(state, &book)?;
+    let [tick, minimum] = observed;
+    Ok((constraint_reading(tick), constraint_reading(minimum)))
 }
 
 #[pyfunction]

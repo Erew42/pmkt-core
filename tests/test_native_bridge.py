@@ -33,6 +33,11 @@ def test_raw_frames_detached_snapshots_and_recovery_barrier() -> None:
     assert original["book"]["metadata_revision"] == 0
     revised["book"]["bids"].clear()
     assert shard.observation("X", 10)["book"]["bids"] == original["book"]["bids"]
+    invalid = shard.ingest("s", 1, tick.replace(b"0.001", b"2"), 10)[0]
+    assert invalid["book"]["tick_size"] is None
+    assert invalid["book"]["received_monotonic_ns"] == 6
+    assert invalid["health"]["metadata_revision"] == 2
+    assert invalid["health"]["usable"]
     with pytest.raises(TypeError):
         shard.ingest("s", 1, SNAPSHOT.decode(), 10)
 

@@ -280,12 +280,15 @@ impl<F: FnMut(QuoteBatches) -> Result<()>> ReconstructDriver<F> {
             };
             self.books.apply_event(event, self.count, check)
         };
-        let applied = touched.into_iter().map(|item| {
-            (
-                item.instrument,
-                matches!(item.kind, UpdateKind::Snapshot | UpdateKind::Delta),
-            )
-        });
+        let applied = touched
+            .into_iter()
+            .filter(|item| !item.metadata_only())
+            .map(|item| {
+                (
+                    item.instrument,
+                    matches!(item.kind, UpdateKind::Snapshot | UpdateKind::Delta),
+                )
+            });
         for (instrument, changed_depth) in applied.chain(retained.map(|id| (id, false))) {
             let book = self.books.get(&instrument).expect("touched book");
             if changed_depth && let (Some(depth), Some(m)) = (&mut self.merged_depth, merged) {

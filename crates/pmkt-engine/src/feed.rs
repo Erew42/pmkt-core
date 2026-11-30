@@ -496,6 +496,9 @@ impl ShardFeed {
             }
             return;
         }
+        if item.metadata_only() {
+            return;
+        }
         let book = self.books.get(id).expect("touched subscribed book");
         let intact = book.integrity() == Integrity::Intact;
         let crossed = book

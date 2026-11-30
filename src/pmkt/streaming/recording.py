@@ -10,6 +10,7 @@ import time
 from typing import Any, Callable, Literal, Mapping, TextIO
 from uuid import uuid4
 
+from pmkt.exchanges._ws_book import encode_message
 from pmkt.streaming.recording_store import (
     BATCH_ROWS,
     BATCH_SECONDS,
@@ -84,6 +85,9 @@ class BookView:
     venue_time_utc: str | None = None
     venue_market_id: str | None = None
     source_book_update: bool = True
+    metadata_only: bool = False
+    tick_status: str | None = None
+    minimum_status: str | None = None
 
     @property
     def prices(self) -> tuple[float | None, float | None]:
@@ -264,7 +268,7 @@ class BookRecorder:
             {
                 **self.common(instrument, source=source),
                 "kind": kind,
-                "details_json": json_text(details),
+                "details_json": encode_message(dict(details)),
             },
         )
 
@@ -289,7 +293,7 @@ class BookRecorder:
         }
         if self.raw is not None:
             try:
-                self.raw.write(json_text({**coordinate, "message": message}) + "\n")
+                self.raw.write(encode_message({**coordinate, "message": message}) + "\n")
             except (OSError, ValueError):
                 self.raw_failed = True
                 raise
@@ -304,6 +308,8 @@ class BookRecorder:
         # Adapters apply a whole source message before handing over any views.
         for book in books:
             instrument = book.instrument_id
+            if book.metadata_only and not book.initialized:
+                continue
             previous = self.last_top.get(instrument)
             top = book.top_fields()
             recovered = book.integrity_valid and not (
@@ -312,11 +318,12 @@ class BookRecorder:
             first = instrument not in self.ever_intact
             self.books[instrument] = book
             self.depth_dirty.add(instrument)
-            self.coordinates[instrument] = {
-                **(source or {}),
-                "venue_time_utc": book.venue_time_utc,
-                "venue_market_id": book.venue_market_id,
-            }
+            if not book.metadata_only:
+                self.coordinates[instrument] = {
+                    **(source or {}),
+                    "venue_time_utc": book.venue_time_utc,
+                    "venue_market_id": book.venue_market_id,
+                }
             if source is not None and book.source_book_update:
                 self.latest_book_source[instrument] = dict(self.coordinates[instrument])
             if book.initialized:
@@ -353,7 +360,7 @@ class BookRecorder:
                 and book.prices != (previous["bid_price"], previous["ask_price"])
             ):
                 causes.append("best_price_change")
-            if self.depth_due():
+            if not book.metadata_only and self.depth_due():
                 causes.append("interval")
             if causes:
                 self.snapshot(book, causes, force=recovered)

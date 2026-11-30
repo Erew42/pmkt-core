@@ -125,9 +125,10 @@ class ShardFeed:
 
 
 def book_integrity(initialized: bool, quality_flags: Sequence[str]) -> bool: ...
+_ConstraintReading = tuple[float | None, Literal["valid", "invalid", "missing"]]
 def update_market_book(
     state: MarketBookState, event_type: str, message: dict[str, object], change: dict[str, object] | None = None,
-) -> None: ...
+) -> tuple[_ConstraintReading | None, _ConstraintReading | None]: ...
 def update_kalshi_book(
     state: KalshiOrderBookState, event_type: str, body: dict[str, object], sid: int | None, seq: int | None,
 ) -> tuple[Decimal | None, Decimal | None]: ...
@@ -145,6 +146,9 @@ class _RecordingBook(TypedDict):
     milliseconds: bool
     tick: str | None
     minimum: str | None
+    tick_status: str | None
+    minimum_status: str | None
+    metadata_only: bool
     source_update: bool
 
 @final

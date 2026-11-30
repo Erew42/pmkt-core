@@ -55,6 +55,11 @@ two-sided book can differ from the venue's reported best bid or ask at the
 next frame. With multiple inputs, the native entry point uses the copy merge
 rules below.
 
+Polymarket tick changes update the constraint carried by later reconstructed
+price observations. An accepted tick change produces no topbook or depth rows
+of its own. Its original source and receipt coordinates remain available in
+the raw message evidence.
+
 ### Cached checkpoints in redundant Polymarket recordings
 
 When a reconnect returns a full book, the native raw-session replay can check

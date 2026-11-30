@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from decimal import Decimal
 import json
 from pathlib import Path
 import sqlite3
@@ -454,6 +455,75 @@ async def test_strict_recording_persists_native_json_numbers(tmp_path, raw):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("raw", [False, True])
+async def test_recording_validates_exact_numeric_tick(tmp_path, raw):
+    tick = '{"event_type":"tick_size_change","asset_id":"a","new_tick_size":1.00000000000000001}'
+    socket = Socket([poly_book(), tick])
+    report = await record_feed(
+        ["a"], venue="polymarket", output_root=tmp_path,
+        options=RecordingOptions(raw_messages=raw), max_messages=2, heartbeat_interval=None,
+        connect_factory=lambda _: socket,
+    )
+    root = Path(report["run_dir"])
+    event, = (r for r in pq.read_table(root / "events.parquet").to_pylist()
+              if r["kind"] == "tick_size_change")
+    details = json.loads(event["details_json"], parse_float=Decimal)
+    assert details["tick_status"] == "invalid"
+    assert details["new_tick_size"] == Decimal("1.00000000000000001")
+    if raw:
+        line = (root / "raw_messages.jsonl").read_text().splitlines()[-1]
+        assert json.loads(line, parse_float=Decimal)["message"]["new_tick_size"] == details["new_tick_size"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad_value,raw_value,raw", [
+    ("-0.01", "-0.01", False), ("2", "2", False), (float("nan"), "nan", False),
+    (float("inf"), "inf", True),
+])
+async def test_recording_keeps_constraint_evidence_and_ladder_coordinates(tmp_path, bad_value, raw_value, raw):
+    initial = {**poly_book(), "timestamp": "1700000000000", "tick_size": "0.005",
+               "min_order_size": "5"}
+    bad_tick = {"event_type": "tick_size_change", "asset_id": "a", "market": "m",
+                "timestamp": "1700000001000", "new_tick_size": bad_value}
+    refresh = {**poly_book(), "timestamp": "1700000002000", "tick_size": "0.0025",
+               "min_order_size": {"invalid": True}}
+    last_tick = {**bad_tick, "timestamp": "1700000003000", "new_tick_size": "0.001"}
+    socket = Socket([initial, bad_tick, refresh, last_tick])
+    report = await record_feed(
+        ["a"], venue="polymarket", output_root=tmp_path,
+        options=RecordingOptions(raw_messages=raw), max_messages=4, heartbeat_interval=None,
+        connect_factory=lambda _: socket,
+    )
+    root = Path(report["run_dir"])
+    assert report["status"] == "complete"
+    raw_path = root / "raw_messages.jsonl"
+    assert raw_path.exists() == raw
+    if raw:
+        assert json.loads(raw_path.read_text().splitlines()[1])["message"]["new_tick_size"] == raw_value
+    top = pq.read_table(root / "topbook.parquet").to_pylist()
+    assert [row["tick_size"] for row in top] == [0.005, None, 0.0025, 0.001]
+    assert all(row["integrity_valid"] and row["quote_valid"] for row in top)
+    assert [row["minimum_order_size"] for row in top] == [5, 5, None, None]
+    for first, changed in ((top[0], top[1]), (top[2], top[3])):
+        for field in ("source_sequence", "received_at_utc", "received_monotonic_ns", "venue_time_utc"):
+            assert first[field] == changed[field]
+    latest = report["instrument_states"]["a"]["latest_book_observation"]
+    assert latest["source_sequence"] == 3
+    depth = pq.read_table(root / "book_snapshots.parquet").to_pylist()
+    assert [row["source_sequence"] for row in depth] == [1, 3]
+    events = pq.read_table(root / "events.parquet").to_pylist()
+    [invalid, valid] = [row for row in events if row["kind"] == "tick_size_change"]
+    assert invalid["instrument_id"] == "a" and invalid["source_sequence"] == 2
+    assert invalid["venue_time_utc"] == "2023-11-14T22:13:21+00:00"
+    assert json.loads(invalid["details_json"])["new_tick_size"] == raw_value
+    assert json.loads(invalid["details_json"])["tick_status"] == "invalid"
+    assert json.loads(valid["details_json"])["tick_status"] == "valid"
+    [malformed] = [row for row in events if row["kind"] == "invalid_book_constraints"]
+    assert malformed["instrument_id"] == "a" and malformed["source_sequence"] == 3
+    assert json.loads(malformed["details_json"])["min_order_size"] == {"invalid": True}
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("routing", ["asset_id", "assets_ids", "asset_ids"])
 async def test_lifecycle_identity_before_first_book_remains_terminal(tmp_path, routing):
     value = "a" if routing == "asset_id" else ["a"]
@@ -505,6 +575,50 @@ async def test_polymarket_recording_retains_trade_observations(tmp_path):
     assert report["counts"]["topbook"] == 1
     assert not (root / "raw_messages.jsonl").exists()
     assert socket.closed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("wire_timestamp", "fraction"),
+    [
+        ("1766789469000.5", "000500"),
+        ("1.7667894690005e12", "000500"),
+        ("1766789469000", "000000"),
+        ('"1766789469000"', "000000"),
+        ('"1766789469000.5"', "000500"),
+        ("true", None),
+        ("NaN", None),
+        ("Infinity", None),
+        ("-Infinity", None),
+        ("1e1000", None),
+        ("1" + "0" * 400, None),
+        ("253402300800000", None),
+    ],
+)
+async def test_record_feed_normalizes_polymarket_trade_epoch(tmp_path, wire_timestamp, fraction):
+    trade = (
+        '{"event_type":"last_trade_price","asset_id":"a","market":"m",'
+        f'"price":0.42,"size":2.5,"timestamp":{wire_timestamp}}}'
+    )
+    socket = Socket([poly_book(), trade])
+    report = await record_feed(
+        ["a"], venue="polymarket", output_root=tmp_path,
+        options=RecordingOptions(), max_messages=2, heartbeat_interval=None,
+        connect_factory=lambda _: socket,
+    )
+    assert report["counts"]["topbook"] >= 1
+    if fraction is None:
+        assert report["status"] == "partial"
+        assert report["stop_reason"] == "feed_error"
+        assert report["error"] == "timestamp must be a valid UTC timestamp"
+        assert report["counts"]["trades"] == 0
+    else:
+        assert report["status"] == "complete"
+        assert report["stop_reason"] == "max_messages"
+        [stored] = pq.read_table(Path(report["run_dir"]) / "trades.parquet").to_pylist()
+        assert stored["venue_time_utc"] == f"2025-12-26T22:51:09.{fraction}Z"
+        assert stored["price"] == 0.42
+        assert stored["quantity"] == 2.5
 
 
 class ReadAuth:

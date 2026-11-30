@@ -292,7 +292,7 @@ fn late_checkpoint(witness_gap: bool, cached_ms: i64) -> (f64, String, String) {
         push(-1_000, 1, "text", "received", &initial);
         push(10, 1, "text", "received", &newer);
         if copy == "vm1b" {
-            // A tick updates the book's exchange time but supplies no new depth.
+            // The tick is newer than the retained depth but carries no depth timestamp.
             let tick = json!({"event_type":"tick_size_change","asset_id":"X","market":"M","timestamp":(LATEST + 100).to_string(),"new_tick_size":"0.001"});
             push(110, 1, "text", "received", &tick);
             push(1_000, 1, "transport_error", "local", &json!({}));
@@ -365,7 +365,7 @@ fn late_reconnect_snapshot_observes_the_newer_continuously_covered_book() {
     let (size, hash, exchange_ts) = late_checkpoint(false, LATEST - 1);
     assert_eq!(size, 839.26);
     assert_eq!(hash, NEW_HASH);
-    assert_eq!(exchange_ts, "2026-11-05T01:43:16.447000+00:00"); // intervening tick
+    assert_eq!(exchange_ts, "2026-11-05T01:43:16.347000+00:00");
 }
 
 #[test]

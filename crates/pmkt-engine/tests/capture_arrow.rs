@@ -831,10 +831,15 @@ fn polymarket_replay_emits_depth_once_initialized_and_has_no_live_quote_age() {
     let snapshot =
         json!({"event_type":"book","asset_id":"P","bids":[["0.4","3"]],"asks":[["0.6","2"]]});
     let tick = json!({"event_type":"tick_size_change","asset_id":"P","new_tick_size":"0.01"});
+    let next_depth = delta.clone();
     seal(
         &path,
         1,
-        &[raw(1, 1, "polymarket", json!([delta, snapshot, tick]))],
+        &[
+            raw(1, 1, "polymarket", json!([delta, snapshot])),
+            raw(2, 1, "polymarket", tick),
+            raw(3, 1, "polymarket", next_depth),
+        ],
         None,
     );
     let mut batches = vec![];
@@ -855,6 +860,14 @@ fn polymarket_replay_emits_depth_once_initialized_and_has_no_live_quote_age() {
         assert_eq!(b.topbook.num_rows(), 1);
         assert!(column::<Int64Array>(&b.topbook, "quote_age_ms").is_null(0));
     }
+    assert_eq!(
+        column::<Int64Array>(&batches[2].topbook, "local_sequence").value(0),
+        3
+    );
+    assert_eq!(
+        column::<Float64Array>(&batches[2].topbook, "tick_size_dollars").value(0),
+        0.01
+    );
 }
 #[test]
 fn one_sided_and_empty_native_ladders_have_no_synthetic_depth() {

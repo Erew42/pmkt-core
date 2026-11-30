@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 from datetime import datetime, timezone
+from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Literal
 
 from pmkt.data.types import parse_float
@@ -13,6 +14,11 @@ if TYPE_CHECKING:
 EpochUnit = Literal["seconds", "milliseconds", "auto"]
 TimestampErrors = Literal["coerce", "raise"]
 
+_MIN_UTC_EPOCH_SECONDS = datetime.min.replace(tzinfo=timezone.utc).timestamp()
+_UTC_EPOCH_SECONDS_LIMIT = (
+    datetime.max.replace(microsecond=0, tzinfo=timezone.utc).timestamp() + 1
+)
+
 _EXPLICIT_OFFSET_TIMESTAMP_RE = re.compile(
     r"^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2}"
     r"(?P<fraction>\.\d+)?"
@@ -21,7 +27,7 @@ _EXPLICIT_OFFSET_TIMESTAMP_RE = re.compile(
 
 
 def timestamp_seconds(value: Any, *, unit: EpochUnit = "auto") -> float | None:
-    """Parse an epoch value and return seconds.
+    """Parse an epoch value within the UTC datetime range and return seconds.
 
     Raw venue adapters should declare ``seconds`` or ``milliseconds`` whenever
     the source field has a fixed unit. ``auto`` preserves the historical
@@ -31,14 +37,15 @@ def timestamp_seconds(value: Any, *, unit: EpochUnit = "auto") -> float | None:
 
     if unit not in {"seconds", "milliseconds", "auto"}:
         raise ValueError(f"unsupported epoch unit {unit!r}")
-    parsed = parse_float(value)
+    try:
+        parsed = parse_float(str(value) if isinstance(value, Decimal) else value)
+    except OverflowError:
+        return None
     if parsed is None:
         return None
-    if unit == "milliseconds":
-        return parsed / 1000.0
-    if unit == "seconds":
-        return parsed
-    return parsed / 1000.0 if abs(parsed) > 10_000_000_000 else parsed
+    if unit == "milliseconds" or (unit == "auto" and abs(parsed) > 10_000_000_000):
+        parsed /= 1000.0
+    return parsed if _MIN_UTC_EPOCH_SECONDS <= parsed < _UTC_EPOCH_SECONDS_LIMIT else None
 
 
 def parse_utc_timestamp(value: Any) -> datetime | None:
