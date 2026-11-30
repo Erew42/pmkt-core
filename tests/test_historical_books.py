@@ -586,44 +586,81 @@ async def test_historical_trade_pagination_rejects_nonpositive_bounds(max_pages,
     {"trades": [{"trade_id": "partial", "yes_price": 42, "count": 1}, None]},
     {"trades": [{}]},
     {"trades": [{"trade_id": "partial", "yes_price": 42, "count": 1}, {}]},
+    pytest.param(
+        {"trades": [
+            {"trade_id": "sibling", "yes_price": 42, "count": 1, "created_ts": 13},
+            {"trade_id": "bad-time", "yes_price": 42, "count": 1, "created_ts": "not-a-time"},
+        ], "cursor": ""},
+        id="malformed-timestamp-and-valid-sibling",
+    ),
 ])
 async def test_malformed_trade_page_stays_incomplete_and_retains_prior_rows(
     tmp_path, malformed, prior_page
 ):
     import json
 
-    trade = {"trade_id": "kept", "yes_price": 42, "count_fp": "1.75", "created_ts": 1}
+    economics = {"yes_price": 42, "count_fp": "1.75"}
+    prefix = [
+        {**economics, "trade_id": "kept-epoch", "created_ts": 11},
+        {**economics, "trade_id": "kept-iso", "created_time": "1970-01-01T00:00:12Z"},
+        {**economics, "trade_id": "kept-minute", "created_time": "1970-01-01T00:01+00:00"},
+        {**economics, "trade_id": "kept-untimed"},
+    ]
 
     class FakeKalshi(_HistoricalKalshi):
         async def historical_market_candlesticks(self, ticker, **params):
-            return {"candlesticks": []}
+            return {"candlesticks": [{"end_period_ts": 20, "price": {"close_dollars": "0.42"}}]}
 
         async def historical_trades(self, **params):
             if prior_page and params["cursor"] is None:
-                return {"trades": [trade], "cursor": "next"}
+                return {"trades": prefix, "cursor": "next"}
             return malformed
 
     result = await backfill_venue_history(
-        "kalshi", ["A"], start_ts=1, end_ts=2, use_historical=True,
-        kalshi_client=FakeKalshi(), max_trade_pages=3,
+        "kalshi", ["A"], start_ts=10, end_ts=60, use_historical=True,
+        include_trades=True, kalshi_client=FakeKalshi(), max_trade_pages=3,
     )
-    partition = result.summary["trade_partitions"][0]
+    paths = write_historical_backfill_result(result, tmp_path)
+    prices = pd.read_parquet(paths["historical_prices"])
+    trades = pd.read_parquet(paths["trades"])
+    gaps = pd.read_parquet(paths["historical_backfill_gaps"])
+    capabilities = pd.read_parquet(paths["venue_history_capabilities"])
+    summary = json.loads(paths["summary"].read_text(encoding="utf-8"))
+
+    assert prices["close_dollars"].tolist() == [0.42]
+    trade_capability = capabilities[
+        (capabilities["venue"] == "kalshi") & (capabilities["capability"] == "historical_trades")
+    ]
+    assert trade_capability["supported"].tolist() == [True]
+
+    expected_trades = prefix if prior_page else []
+    assert trades["venue_trade_id"].tolist() == [trade["trade_id"] for trade in expected_trades]
+    assert [json.loads(raw) for raw in trades["raw_json"]] == expected_trades
+    if prior_page:
+        assert trades["trade_ts_utc"].iloc[:3].tolist() == [
+            "1970-01-01T00:00:11+00:00",
+            "1970-01-01T00:00:12+00:00",
+            "1970-01-01T00:01+00:00",
+        ]
+        assert pd.isna(trades["trade_ts_utc"].iloc[3])
+
+    assert summary == result.summary
+    assert summary["trade_rows"] == len(expected_trades)
+    [partition] = summary["trade_partitions"]
     assert partition["complete"] is False
     assert partition["stop_reason"] == "fetch_error"
     assert partition["page_count"] == int(prior_page)
-    assert partition["row_count"] == int(prior_page)
+    assert partition["row_count"] == len(expected_trades)
     assert partition["continuation_cursor"] == ("next" if prior_page else None)
-    paths = write_historical_backfill_result(result, tmp_path)
-    assert json.loads(paths["summary"].read_text())["trade_partitions"] == [partition]
-    gaps = pd.read_parquet(paths["historical_backfill_gaps"])
+    assert partition["exhausted_endpoints"] == []
+
     trade_gaps = gaps[gaps["capability"] == "historical_trades"]
-    assert len(trade_gaps) == 1
-    assert trade_gaps.iloc[0]["status"] == "fetch_error"
-    assert json.loads(trade_gaps.iloc[0]["raw_json"])["complete"] is False
-    trades = pd.read_parquet(paths["trades"])
-    assert len(trades) == int(prior_page)
-    if prior_page:
-        assert json.loads(trades.iloc[0]["raw_json"]) == trade
+    [gap] = trade_gaps.to_dict("records")
+    assert gap["status"] == "fetch_error"
+    assert gap["endpoint"] == "/historical/trades"
+    assert gap["instrument_id"] == "A"
+    assert gap["row_count"] == len(expected_trades)
+    assert json.loads(gap["raw_json"]) == partition
 
 
 @pytest.mark.asyncio
