@@ -360,6 +360,7 @@ class MarketBookState:
         self.asks.clear()
         self.best_bid = None
         self.best_ask = None
+        self.tick_size = None
         self.valid_state = False
         self.initial_snapshot_received = False
         self.quality_flags = {"reconnect", "no_initial_snapshot"}

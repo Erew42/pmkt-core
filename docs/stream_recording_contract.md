@@ -319,6 +319,9 @@ conflict; anonymous snapshots cannot clear it. Market resolution is terminal for
 validity across later snapshots and reconnects, including resolution routed by
 `asset_id`, `assets_ids`, `asset_ids` or the established market ID. A resolved
 ladder can still have valid book integrity; it cannot have a valid quote.
+After reconnect, tick size and minimum order size are unknown until each is
+observed on the new connection. A fresh ladder can have valid book integrity
+while these fields are unknown.
 
 ```python
 from pmkt.exchanges.polymarket import stream_order_book_data
