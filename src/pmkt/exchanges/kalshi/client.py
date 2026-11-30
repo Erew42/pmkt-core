@@ -634,6 +634,7 @@ class AsyncKalshiClient:
         result = normalize_kalshi_workflow_book(
             payload,
             instrument=effective_instrument,
+            market=capability,
             depth=depth,
             observations=observations,
             expiry=expiry,

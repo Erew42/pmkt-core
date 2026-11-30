@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
+from decimal import Decimal
 import math
 from typing import TYPE_CHECKING, Any, ClassVar, Generic, Literal, TypeVar
 
@@ -248,6 +249,24 @@ class DataIssue:
 
 
 @dataclass(frozen=True)
+class PolymarketTradingConstraints:
+    """Values observed together in one Gamma or CLOB REST response."""
+
+    tick_size_dollars: Decimal | None
+    min_order_size: Decimal | None
+    min_order_size_unit: Literal["shares", "usdc"] | None
+
+
+@dataclass(frozen=True)
+class KalshiPriceRange:
+    """One market price interval and its increment, in dollars."""
+
+    start_dollars: Decimal
+    end_dollars: Decimal
+    step_dollars: Decimal
+
+
+@dataclass(frozen=True)
 class PolymarketMarket:
     """One normalized Gamma market observation."""
 
@@ -270,6 +289,7 @@ class PolymarketMarket:
     updated_at: str | None
     issues: tuple[DataIssue, ...]
     native_payload: dict[str, object] = field(repr=False, compare=False)
+    polymarket_constraints: PolymarketTradingConstraints | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.ref, PolymarketMarketRef):
@@ -349,6 +369,7 @@ class KalshiMarket:
     settlement_ts: str | None
     issues: tuple[DataIssue, ...]
     native_payload: dict[str, object] = field(repr=False, compare=False)
+    price_ranges: tuple[KalshiPriceRange, ...] | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.ref, KalshiMarketRef):
@@ -548,6 +569,8 @@ class BookSnapshot:
     pre_trim_ask_count: int
     returned_bid_count: int
     returned_ask_count: int
+    polymarket_constraints: PolymarketTradingConstraints | None = None
+    kalshi_price_ranges: tuple[KalshiPriceRange, ...] | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.provenance, ResultProvenance):
@@ -1172,6 +1195,7 @@ __all__ = [
     "KalshiMarket",
     "KalshiMarketRef",
     "KalshiMveFilter",
+    "KalshiPriceRange",
     "KalshiQueryStatus",
     "MarketRef",
     "MappingStatus",
@@ -1179,6 +1203,7 @@ __all__ = [
     "PolymarketInstrumentRef",
     "PolymarketMarket",
     "PolymarketMarketRef",
+    "PolymarketTradingConstraints",
     "PriceBasis",
     "PriceHistoryResult",
     "RequestObservation",
