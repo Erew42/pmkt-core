@@ -875,6 +875,30 @@ async def test_polymarket_batched_books_and_deltas_with_unrelated_announcements(
 
 
 @pytest.mark.asyncio
+async def test_kalshi_startup_burst_drains_without_monopolizing_the_loop():
+    tickers = tuple(f"KX-{n}" for n in range(200))
+    connections = Connections()
+    async with feed("kalshi", connections, tickers) as f:
+        await until(lambda: connections.sockets and connections.sockets[0].sent)
+        socket = connections.sockets[0]
+        ack(socket)
+        for seq, ticker in enumerate(tickers, 1):
+            socket.put(snapshot("kalshi", ticker, seq))
+
+        # A ready shard must drain multiple buffered frames per scheduling turn,
+        # while other work still gets to run before all 200 books are published.
+        saw_partial_burst = False
+        for _ in tickers:
+            await asyncio.sleep(0)
+            if f.book(tickers[-1]) is not None:
+                break
+            saw_partial_burst |= f.book(tickers[0]) is not None
+        assert saw_partial_burst
+        assert all(f.health(ticker).usable for ticker in tickers)
+        assert len(connections.sockets) == 1
+
+
+@pytest.mark.asyncio
 async def test_kalshi_pending_probe_does_not_block_deltas():
     connections = Connections()
     async with feed("kalshi", connections) as f:

@@ -22,7 +22,7 @@ from pmkt.exchanges.polymarket.ws import (
 )
 from pmkt.exchanges.read_auth import ReadAuthHeaderProvider
 from pmkt.exchanges.ws_transport import (
-    DEFAULT_RECONNECT_BACKOFF_SECONDS, WebSocketMessagePump, WebSocketRetryBudget,
+    DEFAULT_RECONNECT_BACKOFF_SECONDS, WebSocketRetryBudget,
 )
 from pmkt.streaming.supervisor import FeedShardHealth, LiveFeedSupervisor
 
@@ -396,9 +396,7 @@ class ManagedBookFeed:
                 auth=self._auth, use_yes_price=True, **kwargs
             )
         shard.client = client
-        pump: WebSocketMessagePump | None = None
-        probe: asyncio.Task[None] | None = None
-        recovery_task: asyncio.Task[None] | None = None
+        tasks: list[asyncio.Task[None]] = []
         try:
             await _bounded(client.connect(), self.connect_timeout)
             if self._closed:
@@ -412,24 +410,14 @@ class ManagedBookFeed:
             now_ns = time.monotonic_ns()
             shard.health.mark_connected(now_monotonic_ns=now_ns)
             shard.native.connected(shard.generation, now_ns, command_id=shard.command_id)
-            pump = WebSocketMessagePump(client._iter_raw_frames())
+            tasks.append(asyncio.create_task(self._receive(shard)))
+            tasks.append(asyncio.create_task(self._recover(shard)))
             if self.venue == "kalshi":
-                probe = asyncio.create_task(self._probe(shard))
-            recovery_task = asyncio.create_task(self._recover(shard))
-            while True:
-                self._check_liveness(shard)
-                if shard.restart:
-                    raise ConnectionError(shard.reason)
-                received = await pump.wait(min(0.1, self.probe_interval))
-                self._check_liveness(shard)
-                if shard.restart:
-                    raise ConnectionError(shard.reason)
-                if received:
-                    try:
-                        message = pump.pop()
-                    except StopAsyncIteration:
-                        raise ConnectionError("disconnected") from None
-                    self._ingest_raw(shard, message)
+                tasks.append(asyncio.create_task(self._probe(shard)))
+            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            for task in done:
+                task.result()
+            raise ConnectionError(shard.reason if shard.restart else "disconnected")
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -444,9 +432,7 @@ class ManagedBookFeed:
                 shard,
                 "closed" if self._closed else (shard.last_error or "disconnected"),
             )
-            teardown = asyncio.ensure_future(
-                self._teardown(client, pump, probe, recovery_task)
-            )
+            teardown = asyncio.create_task(self._teardown(client, tasks))
             try:
                 await asyncio.shield(teardown)
             except asyncio.CancelledError:
@@ -454,20 +440,25 @@ class ManagedBookFeed:
                 await teardown
                 raise
 
-    async def _teardown(
-        self,
-        client: Any,
-        pump: WebSocketMessagePump | None,
-        probe: asyncio.Task[None] | None,
-        recovery_task: asyncio.Task[None] | None,
-    ) -> None:
-        for task in (probe, recovery_task):
-            if task is not None:
-                task.cancel()
-                await asyncio.gather(task, return_exceptions=True)
-        if pump is not None:
-            with contextlib.suppress(Exception):
-                await pump.close()
+    async def _receive(self, shard: _Shard) -> None:
+        # recv() can return immediately for buffered frames. Drain them in order
+        # without a task round-trip per frame, yielding periodically on a busy shard.
+        count = 0
+        async with contextlib.aclosing(shard.client._iter_raw_frames()) as frames:
+            async for frame in frames:
+                self._check_liveness(shard)
+                if shard.restart:
+                    return
+                self._ingest_raw(shard, frame)
+                count += 1
+                if count == 16:
+                    count = 0
+                    await asyncio.sleep(0)
+
+    async def _teardown(self, client: Any, tasks: list[asyncio.Task[None]]) -> None:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
         with contextlib.suppress(Exception):
             await _bounded(client.close(), self.connect_timeout)
 
