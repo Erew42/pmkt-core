@@ -414,10 +414,20 @@ class ManagedBookFeed:
             tasks.append(asyncio.create_task(self._recover(shard)))
             if self.venue == "kalshi":
                 tasks.append(asyncio.create_task(self._probe(shard)))
-            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-            for task in done:
-                task.result()
-            raise ConnectionError(shard.reason if shard.restart else "disconnected")
+            while True:
+                done, _ = await asyncio.wait(
+                    tasks, timeout=min(0.1, self.probe_interval),
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                # Check the socket even during a blocked recovery send. Preserve
+                # the latched disconnect reason before surfacing a reader error.
+                self._check_liveness(shard)
+                if shard.restart:
+                    raise ConnectionError(shard.reason)
+                if done:
+                    for task in done:
+                        task.result()
+                    raise ConnectionError("disconnected")
         except asyncio.CancelledError:
             raise
         except Exception as exc:

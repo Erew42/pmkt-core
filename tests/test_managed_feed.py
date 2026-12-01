@@ -899,6 +899,29 @@ async def test_kalshi_startup_burst_drains_without_monopolizing_the_loop():
 
 
 @pytest.mark.asyncio
+async def test_kalshi_socket_close_during_receive_reports_disconnected():
+    drop = asyncio.Event()
+    torn_down = asyncio.Event()
+
+    class DroppedSocket(Socket):
+        async def __anext__(self):
+            await drop.wait()
+            self.closed = True
+            raise OSError("connection lost")
+
+        async def close(self):
+            await super().close()
+            torn_down.set()
+
+    socket = DroppedSocket()
+    async with feed("kalshi", lambda *args: socket, retry_backoff=3) as f:
+        await until(lambda: f.health("a").connection_state == "connected")
+        drop.set()
+        await asyncio.wait_for(torn_down.wait(), 1)
+        assert f.health("a").last_error == "disconnected"
+
+
+@pytest.mark.asyncio
 async def test_kalshi_pending_probe_does_not_block_deltas():
     connections = Connections()
     async with feed("kalshi", connections) as f:
