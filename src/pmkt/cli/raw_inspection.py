@@ -8,7 +8,7 @@ from typing import Annotated
 
 import typer
 
-from pmkt.streaming.raw_reader import RawCaptureError, inspect_session
+from pmkt.streaming.raw_reader import RawCaptureError, _LOSS_EVENTS, inspect_session
 
 # The CLI already exits 2 on usage errors, so recorded gaps use another code.
 VERIFIED_WITH_GAPS_EXIT_CODE = 3
@@ -21,7 +21,7 @@ def inspect_raw_capture(
 
     Exit 0: verified, no recorded gaps. Exit 1: verification failed or nothing
     to verify. Exit 3: verified, with missing chunks (including an archived
-    prefix), incomplete files, or recorded sequence/disk-pause gaps.
+    prefix), incomplete files, or recorded sequence, queue or disk-pause gaps.
     """
     try:
         report = inspect_session(session)
@@ -34,7 +34,6 @@ def inspect_raw_capture(
     if (
         report["chunk_gaps"]
         or report["incomplete_files"]
-        or report["local_event_counts"].get("seq_gap", 0)
-        or report["local_event_counts"].get("disk_pause_gap", 0)
+        or _LOSS_EVENTS.intersection(report["local_event_counts"])
     ):
         raise typer.Exit(VERIFIED_WITH_GAPS_EXIT_CODE)

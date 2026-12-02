@@ -36,6 +36,19 @@ FrameSink = Callable[[str, int, int, bytes], None]
 """Receives each raw frame: (shard_id, connection generation, monotonic receive ns, frame)."""
 
 
+@dataclass(frozen=True)
+class BookFrameObservation:
+    """One observation from the feed loop, before any capture queue or disk work."""
+
+    venue: str
+    shard_id: str
+    generation: int
+    recv_ts_ns: int
+    recv_mono_ns: int
+    kind: str
+    payload: bytes | str | dict[str, object]
+
+
 def _timeout_ns(seconds: float) -> int:
     return min(2**64 - 1, max(1, round(min(seconds, 2**64) * 1_000_000_000)))
 
@@ -130,12 +143,15 @@ class ManagedBookFeed:
         auth: ReadAuthHeaderProvider | None = None,
         connect_factory: Callable[..., Any] | None = None,
         frame_sink: FrameSink | None = None,
+        frame_observer: Callable[[BookFrameObservation], None] | None = None,
     ) -> None:
         """``frame_sink`` keeps a copy of every received frame, before it is applied.
 
         It runs on the feed's loop for each frame and must return quickly. It
         observes only: an exception it raises is counted in
         ``frame_sink_errors`` and never affects the books or the connection.
+        ``frame_observer`` also receives connection and recovery events and both
+        receipt clocks. It runs under the same exception isolation.
         """
         if venue not in {"polymarket", "kalshi"}:
             raise ValueError("unsupported venue")
@@ -173,6 +189,7 @@ class ManagedBookFeed:
         self.retry_backoff = retry_backoff
         self._ws_url, self._auth, self._connect_factory = ws_url, auth, connect_factory
         self._frame_sink = frame_sink
+        self._frame_observer = frame_observer
         self.frame_sink_errors = 0
         section, id_key = (
             ("polymarket_assets", "asset_id")
@@ -237,6 +254,8 @@ class ManagedBookFeed:
         await asyncio.shield(self._close_waiter)
 
     def _invalidate(self, shard: _Shard, reason: str) -> None:
+        if not shard.restart:
+            self._observe(shard, "disconnected", reason)
         if self._closed:
             shard.native.close()
         elif shard.native.transport() is not None:
@@ -268,6 +287,8 @@ class ManagedBookFeed:
                 transport = shard.native.transport()
                 if transport is not None and evidence > transport[0]:
                     shard.native.heartbeat(shard.generation, evidence)
+                    if self._frame_observer is not None:
+                        self._observe(shard, "heartbeat", {"evidence_ns": evidence}, now_ns)
 
     async def _recover(self, shard: _Shard) -> None:
         # Sends must not block receive/application or heartbeat checks. One owned
@@ -277,15 +298,21 @@ class ManagedBookFeed:
                 self._check_liveness(shard)
                 if shard.restart:
                     return
-                ids = shard.native.begin_requests(shard.generation, time.monotonic_ns())
+                now_ns = time.monotonic_ns()
+                ids = shard.native.begin_requests(shard.generation, now_ns)
                 if ids:
+                    if self._frame_observer is not None:
+                        self._observe(shard, "snapshot_request", {"instruments": tuple(ids)}, now_ns)
                     await _bounded(self._request_snapshots(shard, ids), self.connect_timeout)
                     if shard.restart:
                         return
                     self._check_liveness(shard)
                     if shard.restart:
                         return
-                    shard.native.finish_requests(shard.generation, ids, time.monotonic_ns())
+                    now_ns = time.monotonic_ns()
+                    shard.native.finish_requests(shard.generation, ids, now_ns)
+                    if self._frame_observer is not None:
+                        self._observe(shard, "snapshot_requested", {"instruments": tuple(ids)}, now_ns)
                 await asyncio.sleep(0.05)
         except Exception:
             # Failure to send a subscription operation is a transport fault.
@@ -384,6 +411,12 @@ class ManagedBookFeed:
             "connect_factory": self._connect_factory,
         }
         ids = shard.health.subscribed_instruments
+        if self._frame_observer is not None:
+            self._observe(shard, "connecting", {
+                "instruments": ids,
+                "liveness_ns": _timeout_ns(self.liveness_timeout),
+                "snapshot_ns": _timeout_ns(self.snapshot_timeout),
+            })
         if self.venue == "polymarket":
             client: Any = AsyncMarketWebSocketClient(
                 ids,
@@ -410,6 +443,14 @@ class ManagedBookFeed:
             now_ns = time.monotonic_ns()
             shard.health.mark_connected(now_monotonic_ns=now_ns)
             shard.native.connected(shard.generation, now_ns, command_id=shard.command_id)
+            if self._frame_observer is not None:
+                self._observe(shard, "connected", {
+                    "instruments": ids,
+                    "command_id": shard.command_id,
+                    "use_yes_price": client.use_yes_price if self.venue == "kalshi" else None,
+                    "liveness_ns": _timeout_ns(self.liveness_timeout),
+                    "snapshot_ns": _timeout_ns(self.snapshot_timeout),
+                }, now_ns)
             tasks.append(asyncio.create_task(self._receive(shard)))
             tasks.append(asyncio.create_task(self._recover(shard)))
             if self.venue == "kalshi":
@@ -488,13 +529,18 @@ class ManagedBookFeed:
                 if not healthy:
                     self._invalidate(shard, "heartbeat_failed")
                     return
-                shard.native.heartbeat(shard.generation, time.monotonic_ns())
+                now_ns = time.monotonic_ns()
+                shard.native.heartbeat(shard.generation, now_ns)
+                if self._frame_observer is not None:
+                    self._observe(shard, "heartbeat", {"evidence_ns": now_ns}, now_ns)
         except Exception:
             self._invalidate(shard, "heartbeat_failed")
 
     def _ingest_raw(self, shard: _Shard, frame: bytes) -> None:
         native = shard.native
         received_ns = time.monotonic_ns()
+        if self._frame_observer is not None:
+            self._observe(shard, "frame", frame, received_ns)
         if self._frame_sink is not None:
             try:
                 self._frame_sink(shard.health.shard_id, shard.generation, received_ns, frame)
@@ -505,6 +551,8 @@ class ManagedBookFeed:
                                     received_ns, detach=False)
         except ValueError as exc:
             reason = str(exc)
+            if reason == "subscription_sequence_gap":
+                self._observe(shard, "seq_gap", reason)
             if self.venue == "polymarket" and reason == "malformed_frame":
                 reason = "WebSocketProtocolError"
             self._invalidate(shard, reason)
@@ -516,4 +564,18 @@ class ManagedBookFeed:
             assert transport is not None
             _, shard.sid = transport
 
-__all__ = ["FrameSink", "ManagedBookFeed", "PublicBook", "PublicBookHealth"]
+    def _observe(
+        self, shard: _Shard, kind: str, payload: bytes | str | dict[str, object],
+        recv_mono_ns: int | None = None,
+    ) -> None:
+        if self._frame_observer is not None:
+            try:
+                self._frame_observer(BookFrameObservation(
+                    self.venue, shard.health.shard_id, shard.generation, time.time_ns(),
+                    time.monotonic_ns() if recv_mono_ns is None else recv_mono_ns, kind, payload,
+                ))
+            except Exception:
+                self.frame_sink_errors += 1
+
+
+__all__ = ["BookFrameObservation", "FrameSink", "ManagedBookFeed", "PublicBook", "PublicBookHealth"]

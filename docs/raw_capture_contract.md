@@ -173,7 +173,8 @@ keyed by filename: required `PROVENANCE.json`, plus `FINAL.json` and `READY.json
 when present. Unknown metadata/manifest fields, including legacy disclaimers,
 are retained without interpretation; unknown envelope fields are ignored.
 
-`read_chunk(path, verify=True)` streams frozen `RawFrame` envelopes. It checks
+`read_chunk(path, verify=True)` streams frozen `RawFrame` envelopes, with
+`ManagedRawFrame` used for the managed fields described below. It checks
 compressed SHA-256 and byte size before yielding, then frame count, first/last
 sequence, consecutive sequences within the chunk, and envelope schema, venue
 and recording identity against the manifest. Exhaust the iterator for all
@@ -230,13 +231,80 @@ for item in iter_venue_messages(read_session(session)):
         print("Control/diagnostic:", item.frame_type, item.payload_raw)
 ```
 
-Verification establishes local artifact integrity and ordering, not network
-completeness, valid order-book baselines, exchange ordering or accurate arrival
-times. Receive times retain the caveats above. Reconstruction consumers must
-handle diagnostics and missing chunks, and reset state on connection-generation
-changes before applying new baselines. No normalized tables or CLI command is
-provided by this reader. To merge the recordings of several collectors
-(copies), see [copy_merge.md](copy_merge.md).
+Verification establishes local artifact integrity and ordering. The clocks
+describe collector observation and the hashes cover the stored evidence.
+`inspect_session(session)` and `pmkt inspect-raw-capture SESSION` exhaust the
+same Python verifier and report counts, generations, recorded gaps and
+incomplete files. The CLI exits `0` for clean verification, `1` for invalid or
+empty evidence, and `3` for verified evidence with gaps or incomplete files.
+To merge the recordings of several collectors, see [copy_merge.md](copy_merge.md).
+
+## Managed-feed capture and book replay
+
+`pmkt.streaming.NonblockingCaptureSink(session, venue=...)` uses the sealed
+chunk writer from a worker thread and supports Windows and POSIX. Pass it as
+`ManagedBookFeed(frame_observer=...)`, use one new directory per feed, and
+`await sink.close()` after closing the feed. `queue_size` bounds queued
+observations, `chunk_seconds` controls rotation, and `gzip_level` controls
+compression. `ChunkWriter` is also available as a synchronous building block
+for a caller that owns its own storage thread.
+
+The managed recording uses one UUID and one ordered chunk chain across all
+shards in the feed. Its v1 envelopes append `shard_id` and `recv_ts_ns`. The
+integer wall clock and `received_monotonic_ns` are provided by the observer at
+observation time. `received_utc` is formatted from the wall clock with nine
+fractional digits. UTF-8 bytes offered to the kernel are stored as `text`, and
+other bytes are encoded as `binary_base64`. `connecting` and `connected` local
+events carry shard instruments and native timeouts. `connected` also stores
+the actual Kalshi subscription command ID and `use_yes_price` value. The
+acknowledgement itself stays in the raw received data. `disconnected`,
+`heartbeat`, `snapshot_request`, `snapshot_requested`, and `seq_gap` describe
+the operations and liveness evidence applied by the managed feed. The managed
+observer records at the feed boundary, where WebSocket-level control frames
+are represented by the liveness evidence delivered by the client.
+
+`CAPTURE_OPEN.part` is published before any frames and remains visible until
+the writer drains successfully and publishes `FINAL.json`. Queue loss is
+recorded in receipt order as a local `queue_gap` with a null shard, generation
+`0`, and a `dropped_frames` count. Its clocks come from the next accepted
+observation or, for a tail gap, the last dropped observation. Storage errors
+stop that writer, preserve any `.part` or orphan chunk, and keep the open
+marker. `FINAL.json` includes sealed chunk count, final chunk hash, saved
+observations, queue drops, total drops, and error status. It also lets inspection
+flag a missing sealed suffix. The open marker holds the last persisted status
+and remains usable if the disk rejects the final status write. A process crash
+can discard queued observations, so their exact count may be unavailable.
+Readers should inspect the session once its writer has stopped.
+
+`pmkt.streaming.RawCaptureReplay(session)` is a single-pass iterator over
+sealed `RawFrame` values, `ChunkGap` values, and `ReplayGap` diagnostics. It
+feeds original received bytes to the live `ShardFeed` kernel in receipt order,
+with a book state per shard. A Polymarket array is ingested in element order
+before the iterator yields the frame. Call `replay.book(shard_id, instrument)`
+after a step for `(bids, asks)` as exact-decimal ladders, or `None` when a book
+is unavailable. Standalone captures use shard ID `"0"` and load instruments
+from provenance or the observed subscription. For Kalshi, the replay uses the
+recorded book subscription command and requires its matching acknowledgement.
+Archives without a command ID emit `missing_kalshi_command_id` and retain the
+raw frames for inspection.
+The live kernel supports the YES price basis. An explicit different basis
+yields `unsupported_kalshi_price_mode` and leaves those books unavailable.
+
+Missing chunks, recorded losses and sequence errors clear existing book state.
+A new generation requires new baselines and its own Kalshi acknowledgement.
+Within the same generation, replay can reuse an already verified matching
+acknowledgement to accept a fresh baseline after a gap. A corrupt chunk raises
+`RawCaptureError` and invalidates the previously available books. Consume
+through EOF to check counts and see the evidence of an incomplete tail.
+
+Pass the legacy MT-P venue directory to the same API. The read-only adapter
+loads `subscriptions.json` and hourly gzip JSONL envelopes `{t,m,s,g,f}`. It
+preserves numeric tokens in the original `f` payload and uses the legacy
+Kalshi client's known first command ID, `1`, in YES mode, with an observed
+matching ack still required. Historical files lack probe evidence, so books
+are observations of recorded state. Duplicate or missing hours cause a gap.
+For `.part` and renamed `.unclean` files, replay reads complete rows and
+invalidates state at both boundaries.
 
 ## Session files and failure semantics
 

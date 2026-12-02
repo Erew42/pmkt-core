@@ -26,7 +26,9 @@ import time
 import uuid
 from collections import deque
 from collections.abc import Callable, Coroutine
-from typing import Any, BinaryIO, TypeVar
+from queue import Empty, Full, Queue
+from threading import Event, Thread
+from typing import TYPE_CHECKING, Any, BinaryIO, Literal, TypeVar
 from urllib.parse import urlparse
 from datetime import datetime, timezone
 from json.encoder import encode_basestring_ascii
@@ -43,6 +45,10 @@ from pmkt.exchanges.read_auth import (
     ReadAuthenticationRequiredError,
     headers_for_read,
 )
+from pmkt.streaming.raw_reader import _MANAGED_CAPTURE_FORMAT, _utc_from_ns
+
+if TYPE_CHECKING:
+    from pmkt.streaming.managed_feed import BookFrameObservation
 
 try:
     import uvloop as _uvloop
@@ -376,6 +382,8 @@ class Tracker:
 
 
 class ChunkWriter:
+    """Synchronous sealed-chunk writer for a single owner and recording ID."""
+
     def __init__(
         self,
         root: Path,
@@ -414,17 +422,26 @@ class ChunkWriter:
         self.paused = False
         self.opened = time.monotonic()
 
-    def write(self, frame_type, payload_raw, generation, direction="received"):
+    def write(
+        self, frame_type: str, payload_raw: str, generation: int, direction: str = "received",
+        *, recv_ts_ns: int | None = None, recv_mono_ns: int | None = None,
+        shard_id: str | None = None,
+    ) -> None:
         if self.paused:
             self.dropped += 1
             self.dropped_total += 1
-            return None
-        received_utc, received_monotonic_ns = utc(), time.monotonic_ns()
+            return
+        received_utc = utc() if recv_ts_ns is None else _utc_from_ns(recv_ts_ns)
+        received_monotonic_ns = time.monotonic_ns() if recv_mono_ns is None else recv_mono_ns
+        managed_fields = ""
+        if recv_ts_ns is not None and (shard_id is not None or frame_type == "queue_gap"):
+            shard = "null" if shard_id is None else encode_basestring_ascii(shard_id)
+            managed_fields = f',"shard_id":{shard},"recv_ts_ns":{recv_ts_ns}'
         data = (
             f'{self.prefix}"connection_generation":{generation},"local_frame_seq":{self.seq + 1},'
             f'"received_utc":{encode_basestring_ascii(received_utc)},"received_monotonic_ns":{received_monotonic_ns},'
             f'"frame_type":{encode_basestring_ascii(frame_type)},"direction":{encode_basestring_ascii(direction)},'
-            f'"payload_raw":{encode_basestring_ascii(payload_raw)}}}\n'
+            f'"payload_raw":{encode_basestring_ascii(payload_raw)}{managed_fields}}}\n'
         ).encode()
         if self.file is None:
             self.index += 1
@@ -439,6 +456,7 @@ class ChunkWriter:
                 self.seq + 1,
             )
             self.generations = set()
+        assert self.gz is not None
         self.gz.write(data)
         self.seq += 1
         self.end = received_utc
@@ -461,14 +479,16 @@ class ChunkWriter:
 
     def flush(self, sync=True):
         if self.gz:
+            assert self.file is not None
             self.gz.flush()
             self.file.flush()
             if sync:
                 os.fsync(self.file.fileno())
 
-    def seal(self, reason="rotation"):
+    def seal(self, reason: str = "rotation") -> dict[str, Any] | None:
         if self.file is None:
             return None
+        assert self.gz is not None and self.part is not None
         self.gz.close()
         self.file.flush()
         os.fsync(self.file.fileno())
@@ -504,6 +524,180 @@ class ChunkWriter:
         self.sealed_count += 1
         self.file = self.gz = None
         return manifest
+
+
+class NonblockingCaptureSink:
+    """Record one managed feed from its loop into a new session directory.
+
+    Pass this object as ``frame_observer``. Close the feed first, then await
+    ``close`` to drain the queue and seal. The observer never waits for storage.
+    """
+
+    def __init__(
+        self, session: str | Path, *, venue: Literal["polymarket", "kalshi"],
+        queue_size: int = 1024, chunk_seconds: float = CHUNK_SECONDS,
+        gzip_level: int = GZIP_LEVEL,
+    ) -> None:
+        if venue not in {"polymarket", "kalshi"}:
+            raise ValueError("unsupported venue")
+        if type(queue_size) is not int or queue_size < 1:
+            raise ValueError("queue_size must be a positive integer")
+        if not math.isfinite(chunk_seconds) or chunk_seconds <= 0:
+            raise ValueError("chunk_seconds must be finite and positive")
+        if type(gzip_level) is not int or not 1 <= gzip_level <= 9:
+            raise ValueError("gzip_level must be an integer from 1 to 9")
+        self._chunk_seconds = chunk_seconds
+        self._writer = ChunkWriter(Path(session), str(uuid.uuid4()), venue, "managed_book",
+                                   gzip_level=gzip_level)
+        self._queue: Queue[tuple[int, BookFrameObservation]] = Queue(maxsize=queue_size)
+        self._closing = Event()
+        self._offered = self._sealed = self.queue_drops = self.errors = 0
+        self.last_error: str | None = None
+        self._last: BookFrameObservation | None = None
+        self._thread = Thread(target=self._run, name=f"{venue}-raw-capture", daemon=True)
+        self._thread.start()
+
+    @property
+    def session(self) -> Path:
+        return self._writer.root
+
+    @property
+    def venue(self) -> str:
+        return self._writer.venue
+
+    @property
+    def recording_id(self) -> str:
+        return self._writer.recording_id
+
+    def __call__(self, observation: BookFrameObservation) -> None:
+        if self._closing.is_set():
+            return
+        self._offered += 1
+        self._last = observation
+        if self.last_error is not None:
+            return
+        try:
+            self._queue.put_nowait((self._offered, observation))
+        except Full:
+            self.queue_drops += 1
+
+    @property
+    def dropped_frames_total(self) -> int:
+        """Queued losses while writing, all unsealed observations after a failure."""
+        return self._offered - self._sealed if self.last_error is not None else self.queue_drops
+
+    async def close(self) -> None:
+        """Stop accepting observations, drain and finalize without blocking the loop."""
+        self._closing.set()
+        await asyncio.to_thread(self._thread.join)
+
+    def _write(self, observation: BookFrameObservation) -> None:
+        if observation.venue != self.venue:
+            raise ValueError("capture observation venue mismatch")
+        raw = observation.payload
+        kind, direction = observation.kind, "local"
+        if isinstance(raw, bytes):
+            direction = "received"
+            try:
+                payload = raw.decode("utf-8")
+                kind = "text"
+            except UnicodeDecodeError:
+                payload = base64.b64encode(raw).decode("ascii")
+                kind = "binary_base64"
+        elif isinstance(raw, dict):
+            payload = json.dumps(raw, separators=(",", ":"))
+        else:
+            payload = raw
+        self._writer.write(
+            kind, payload, observation.generation, direction, shard_id=observation.shard_id,
+            recv_ts_ns=observation.recv_ts_ns, recv_mono_ns=observation.recv_mono_ns,
+        )
+
+    def _gap(self, count: int, observation: BookFrameObservation) -> None:
+        self._writer.write(
+            "queue_gap", json.dumps({"dropped_frames": count}), 0, "local",
+            recv_ts_ns=observation.recv_ts_ns, recv_mono_ns=observation.recv_mono_ns,
+        )
+
+    def _drain(self, marker: Path) -> None:
+        writer = self._writer
+        previous = written = 0
+        while True:
+            closing = self._closing.is_set()
+            until_rotation = writer.opened + self._chunk_seconds - time.monotonic()
+            if writer.file is not None and until_rotation <= 0:
+                writer.seal()
+                self._sealed = written
+                atomic(marker, {**self._state(), "partial": True})
+            timeout = min(0.1, until_rotation) if writer.file is not None else 0.1
+            try:
+                ordinal, observation = self._queue.get(block=not closing, timeout=timeout)
+            except Empty:
+                if closing:
+                    break
+                continue
+            if ordinal != previous + 1:
+                self._gap(ordinal - previous - 1, observation)
+            self._write(observation)
+            previous = ordinal
+            written += 1
+        if self._offered > previous:
+            assert self._last is not None
+            self._gap(self._offered - previous, self._last)
+        writer.seal("closed")
+        self._sealed = written
+
+    def _record_error(self, exc: Exception) -> None:
+        self.errors += 1
+        self.last_error = f"{type(exc).__name__}: {exc}"
+
+    def _state(self) -> dict[str, object]:
+        writer = self._writer
+        return dict(
+            capture_format=_MANAGED_CAPTURE_FORMAT, recording_id=self.recording_id, venue=self.venue,
+            partial=self.last_error is not None, closed_chunk_count=writer.sealed_count,
+            final_chunk_sha256=writer.previous, saved_observations=self._sealed,
+            dropped_frames_total=self.dropped_frames_total, queue_drops=self.queue_drops,
+            errors=self.errors, last_error=self.last_error,
+        )
+
+    def _run(self) -> None:
+        marker = self.session / "CAPTURE_OPEN.part"
+        writer = self._writer
+        try:
+            self.session.mkdir(parents=True, exist_ok=False)
+        except OSError as exc:
+            self._record_error(exc)
+            return
+        try:
+            atomic(marker, {**self._state(), "partial": True})
+            atomic(self.session / "PROVENANCE.json", dict(
+                capture_format=_MANAGED_CAPTURE_FORMAT, recording_id=self.recording_id, venue=self.venue,
+                started_utc=utc(), gzip_level=writer.gzip_level,
+            ))
+            self._drain(marker)
+        except Exception as exc:
+            self._record_error(exc)
+            # Keep unsealed files under their original names. A full or offline
+            # disk may also reject the status update, leaving the open marker.
+            for stream in (writer.gz, writer.file):
+                if stream is not None:
+                    with contextlib.suppress(OSError):
+                        stream.close()
+            with contextlib.suppress(OSError):
+                atomic(marker, self._state())
+            # Drop queued references promptly. Only the producer can add more,
+            # and it stops enqueueing once last_error becomes visible.
+            with contextlib.suppress(Empty):
+                while True:
+                    self._queue.get_nowait()
+            self._closing.wait()
+        try:
+            atomic(self.session / "FINAL.json", self._state())
+            if self.last_error is None:
+                marker.unlink()
+        except OSError as exc:
+            self._record_error(exc)
 
 
 class LagMonitor:

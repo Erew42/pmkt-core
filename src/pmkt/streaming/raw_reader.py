@@ -15,12 +15,12 @@ import hashlib
 import json
 import re
 import zlib
+from collections import Counter
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
-
-from pmkt import _native
 
 if TYPE_CHECKING:
     import pyarrow as pa
@@ -42,6 +42,12 @@ class RawFrame:
     frame_type: str
     direction: str
     payload_raw: str
+
+
+@dataclass(frozen=True)
+class ManagedRawFrame(RawFrame):
+    shard_id: str | None
+    recv_ts_ns: int
 
 
 @dataclass(frozen=True)
@@ -92,6 +98,18 @@ class ChunkGap:
 # goes from chunk_999999 to chunk_1000000. Hence "6 or more digits" here, and
 # the canonical-name check in _sealed_chunk rejects extra zero padding.
 _CHUNK_NAME = re.compile(r"chunk_([0-9]{6,})\.jsonl\.gz\Z")
+_MANAGED_CAPTURE_FORMAT = "managed_book.v1"
+_LOSS_EVENTS = {"queue_gap", "seq_gap", "disk_pause_gap"}
+
+
+def _utc_from_ns(value: int) -> str:
+    seconds, nanos = divmod(value, 10**9)
+    utc = datetime.fromtimestamp(seconds, timezone.utc)
+    return f"{utc:%Y-%m-%dT%H:%M:%S}.{nanos:09d}+00:00"
+
+
+def _chunk_index(chunk: SealedChunk) -> int:
+    return int(chunk.path.name.split("_")[1].split(".")[0])
 
 
 def _object(path: Path) -> dict[str, Any]:
@@ -106,10 +124,12 @@ def _object(path: Path) -> dict[str, Any]:
 
 
 def _field(obj: dict[str, Any], key: str, kind: type, source: Path) -> Any:
-    value = obj.get(key)
+    value: Any = obj.get(key)
     # Exact type match: isinstance would accept True/False as an int field.
     if type(value) is not kind:
         raise RawCaptureError(f"{source}: {key} must be {kind.__name__}")
+    if isinstance(value, int) and not 0 <= value < 2**64:
+        raise RawCaptureError(f"{source}: {key} outside unsigned 64-bit range")
     return value
 
 
@@ -170,7 +190,20 @@ def list_session_chunks(session: str | Path) -> SessionChunks:
             if _CHUNK_NAME.fullmatch(chunk_name) and chunk_name not in files:
                 incomplete.append(path)
     # Sort numerically: as strings, chunk_1000000 would sort before chunk_999999.
-    chunks.sort(key=lambda chunk: int(chunk.path.name.split("_")[1].split(".")[0]))
+    chunks.sort(key=_chunk_index)
+    if final_path := files.get("FINAL.json"):
+        # Standalone state files remain advisory. The managed writer publishes
+        # a final seal inventory before removing its durable open marker.
+        try:
+            final = _object(final_path)
+        except RawCaptureError:
+            final = {}
+        if final.get("capture_format") == _MANAGED_CAPTURE_FORMAT and (
+            final.get("partial") is not False
+            or final.get("closed_chunk_count") != (_chunk_index(chunks[-1]) if chunks else 0)
+            or final.get("final_chunk_sha256") != (chunks[-1].manifest["sha256"] if chunks else None)
+        ):
+            incomplete.append(final_path)
     return SessionChunks(tuple(chunks), tuple(sorted(incomplete)))
 
 
@@ -191,7 +224,7 @@ def load_session_metadata(session: str | Path) -> dict[str, dict[str, Any]]:
 def _frame(value: Any, path: Path) -> RawFrame:
     if not isinstance(value, dict):
         raise RawCaptureError(f"{path}: envelope must be a JSON object")
-    return RawFrame(
+    frame = RawFrame(
         schema=_field(value, "schema", str, path),
         venue=_field(value, "venue", str, path),
         recording_id=_field(value, "recording_id", str, path),
@@ -203,6 +236,16 @@ def _frame(value: Any, path: Path) -> RawFrame:
         direction=_field(value, "direction", str, path),
         payload_raw=_field(value, "payload_raw", str, path),
     )
+    if "recv_ts_ns" in value or "shard_id" in value:
+        shard_id = value.get("shard_id")
+        if shard_id is None:
+            if frame.direction != "local" or frame.frame_type != "queue_gap":
+                raise RawCaptureError(f"{path}: missing shard_id")
+        elif not isinstance(shard_id, str) or not shard_id:
+            raise RawCaptureError(f"{path}: invalid shard_id")
+        return ManagedRawFrame(**vars(frame), shard_id=shard_id,
+                               recv_ts_ns=_field(value, "recv_ts_ns", int, path))
+    return frame
 
 
 def read_chunk(path: str | Path, *, verify: bool = True) -> Iterator[RawFrame]:
@@ -311,7 +354,7 @@ def _read_session_chunks(
     previous: SealedChunk | None = None
     previous_index = 0
     for chunk in chunks:
-        index = int(chunk.path.name.split("_")[1].split(".")[0])
+        index = _chunk_index(chunk)
         manifest = chunk.manifest
         missing = index != previous_index + 1
         if verify:
@@ -379,6 +422,7 @@ def reconstruct_raw_capture(
     Both tables retain their registered schema even for an empty session.
     """
     import pyarrow as pa
+    from pmkt import _native
 
     result = _native.reconstruct_raw_capture(session, version=version, target_rows=target_rows)
     return pa.table(result["topbook"]), pa.table(result["depth"])
@@ -386,21 +430,47 @@ def reconstruct_raw_capture(
 
 def inspect_session(session: str | Path) -> dict[str, Any]:
     """Verify sealed chunks, preserving the public CLI report and error type."""
-    try:
-        report = _native.inspect_raw_capture(session)
-    except (ValueError, OSError) as exc:
-        raise RawCaptureError(str(exc)) from exc
-    gaps = [{
-        "first_missing": g["first_missing"], "last_missing": g["last_missing"],
-        "next_chunk": g["next_chunk"].name, "missing_frame_count": g["missing_frame_count"],
-    } for g in report["chunk_gaps"]]
+    discovery = list_session_chunks(session)
+    first = last = None
+    count = 0
+    kinds: Counter[str] = Counter()
+    directions: Counter[str] = Counter()
+    local: Counter[str] = Counter()
+    generations: set[int] = set()
+    gaps: list[dict[str, Any]] = []
+    for item in _read_session_chunks(discovery.chunks, verify=True):
+        if isinstance(item, ChunkGap):
+            gaps.append({
+                "first_missing": item.first_missing, "last_missing": item.last_missing,
+                "next_chunk": item.next_chunk.name, "missing_frame_count": item.missing_frame_count,
+            })
+            continue
+        if first is None:
+            first = item
+        last = item
+        count += 1
+        kinds[item.frame_type] += 1
+        directions[item.direction] += 1
+        generations.add(item.connection_generation)
+        if item.direction == "local":
+            local[item.frame_type] += 1
+    compressed_bytes = sum(c.manifest["size_bytes"] for c in discovery.chunks)
+    if compressed_bytes >= 2**64:
+        raise RawCaptureError("session byte count overflow")
     return {
-        **report, "session": str(Path(session)), "verified_present_chunks": True,
-        "connection_generations": sorted(report["connection_generations"]),
-        "incomplete_files": [p.name for p in report["incomplete_files"]],
+        "session": str(Path(session)), "verified_present_chunks": True,
+        "sealed_chunk_count": len(discovery.chunks), "compressed_bytes": compressed_bytes,
+        "frame_count": count, "venue": first.venue if first else None,
+        "recording_id": first.recording_id if first else None,
+        "first_received_utc": first.received_utc if first else None,
+        "last_received_utc": last.received_utc if last else None,
+        "connection_generations": sorted(generations),
+        "frame_type_counts": dict(kinds), "direction_counts": dict(directions),
+        "local_event_counts": dict(local),
+        "incomplete_files": [p.name for p in discovery.incomplete],
         "chunk_gaps": gaps,
-        "missing_chunk_count": sum(g["last_missing"] - g["first_missing"] + 1 for g in report["chunk_gaps"]),
-        "missing_recorded_frame_count": sum(g["missing_frame_count"] for g in report["chunk_gaps"]),
+        "missing_chunk_count": sum(g["last_missing"] - g["first_missing"] + 1 for g in gaps),
+        "missing_recorded_frame_count": sum(g["missing_frame_count"] for g in gaps),
     }
 
 

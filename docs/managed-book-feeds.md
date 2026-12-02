@@ -34,6 +34,38 @@ from fresh snapshots. The sink runs on the feed's loop and must return quickly;
 it only observes, and an exception from it is counted in `frame_sink_errors`
 without affecting books or connections.
 
+For sealed recording, pass a `NonblockingCaptureSink` as `frame_observer`.
+`BookFrameObservation` carries the venue, shard, connection generation, wall
+and monotonic nanoseconds, and frame or lifecycle data. It observes the raw
+bytes offered to the live book kernel, subscription and resnapshot operations,
+and the liveness evidence the feed applies. The callback runs synchronously on
+the owning loop. The sink uses a bounded queue and a worker thread for encoding,
+gzip, and filesystem writes.
+
+```python
+from pmkt.streaming import ManagedBookFeed, NonblockingCaptureSink, RawCaptureReplay
+
+async def capture(tokens, session):
+    sink = NonblockingCaptureSink(session, venue="polymarket")
+    try:
+        async with ManagedBookFeed(tokens, venue="polymarket", frame_observer=sink) as feed:
+            await consume_books(feed)
+    finally:
+        await sink.close()
+    return sink.dropped_frames_total, sink.last_error
+
+def replay_books(session, token):
+    replay = RawCaptureReplay(session)
+    for event in replay:
+        yield event, replay.book("0", token)
+```
+
+Use a fresh session directory per feed and close the feed before closing the
+sink. A full capture queue drops observations and records a gap. A writer error
+ends recording for that sink and leaves incomplete evidence. Book ingestion
+continues in both cases. See the [raw capture contract](raw_capture_contract.md)
+for the persisted clocks, gap rules, and the legacy MT-P replay adapter.
+
 ## Interface and ownership
 
 `start()` is idempotent and schedules a task per shard; `close()` invalidates

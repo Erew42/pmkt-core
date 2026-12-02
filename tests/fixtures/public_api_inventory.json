@@ -421,23 +421,31 @@
     "pmkt.streaming": {
       "default_tier": "advanced",
       "exports": [
+        "BookFrameObservation",
         "FeedPreflightReport",
         "FeedRecoveryAction",
         "FeedShardHealth",
         "LiveFeedSupervisor",
         "ManagedBookFeed",
+        "NonblockingCaptureSink",
         "PublicBook",
         "PublicBookHealth",
+        "RawCaptureReplay",
         "RecordingOptions",
+        "ReplayGap",
         "SubscriptionPlanValidation",
         "SubscriptionPlanValidator",
         "capture_raw_ws",
         "export_recording"
       ],
       "tier_overrides": {
+        "BookFrameObservation": "supported",
         "ManagedBookFeed": "supported",
+        "NonblockingCaptureSink": "supported",
         "PublicBook": "supported",
         "PublicBookHealth": "supported",
+        "RawCaptureReplay": "supported",
+        "ReplayGap": "supported",
         "capture_raw_ws": "supported"
       }
     },
@@ -716,6 +724,15 @@
       "tier": "advanced"
     },
     {
+      "path": "pmkt.streaming.raw_reader.ManagedRawFrame",
+      "tier": "advanced"
+    },
+    {
+      "path": "pmkt.streaming.raw_capture.ChunkWriter",
+      "tier": "advanced",
+      "methods": ["write", "seal"]
+    },
+    {
       "path": "pmkt.streaming.raw_reader.SealedChunk",
       "tier": "advanced"
     },
@@ -741,6 +758,10 @@
     },
     {
       "path": "pmkt.streaming.raw_reader.inspect_raw_capture",
+      "tier": "advanced"
+    },
+    {
+      "path": "pmkt.streaming.raw_reader.inspect_session",
       "tier": "advanced"
     },
     {

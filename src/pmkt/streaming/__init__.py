@@ -6,7 +6,9 @@ from typing import Any
 
 _EXPORTS = {
     **dict.fromkeys(("FeedPreflightReport", "FeedRecoveryAction", "FeedShardHealth", "LiveFeedSupervisor", "SubscriptionPlanValidation", "SubscriptionPlanValidator"), "supervisor"),
-    **dict.fromkeys(("ManagedBookFeed", "PublicBook", "PublicBookHealth"), "managed_feed"),
+    **dict.fromkeys(("BookFrameObservation", "ManagedBookFeed", "PublicBook", "PublicBookHealth"), "managed_feed"),
+    **dict.fromkeys(("RawCaptureReplay", "ReplayGap"), "book_replay"),
+    "NonblockingCaptureSink": "raw_capture",
     "RecordingOptions": "recording",
     "capture_raw_ws": "raw_capture",
     "export_recording": "recording_store",

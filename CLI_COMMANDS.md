@@ -81,10 +81,10 @@ installed version.
   streams envelopes without decoding venue payloads. Exits 1 on corruption, a
   missing session or an empty capture; exits 3 when the present chunks verify but
   chunks are missing (including an archived prefix), files are incomplete, or
-  sequence/disk-pause gaps were recorded. Usage errors keep the CLI's exit 2.
-  Counts cover the observed sealed files only; neither a missing suffix nor
-  network losslessness can be established. Inspect immutable files; collector
-  state files are not used as completeness evidence.
+  sequence, queue or disk-pause gaps were recorded. Exits 0 on clean verification.
+  Usage errors keep the CLI's exit 2. Inspect immutable files. Counts cover the
+  observed sealed files. Managed capture's open marker and final seal inventory
+  can flag an incomplete tail. Standalone collector state is advisory.
 - `collect-books` / `stream-books`: collect or stream public Polymarket books.
 - `collect-kalshi-books` / `stream-kalshi-books`: collect or stream Kalshi
   books. Only `stream-kalshi-books` takes read auth, through
