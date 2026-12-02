@@ -11,6 +11,7 @@ def test_config_contains_only_public_endpoint_fields() -> None:
         "clob_api_url",
         "polymarket_data_api_url",
         "clob_ws_url",
+        "subgraph_api_url",
         "kalshi_env",
         "kalshi_api_url",
         "kalshi_ws_url",

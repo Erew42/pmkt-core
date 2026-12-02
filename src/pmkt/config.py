@@ -45,6 +45,9 @@ class PmktConfig(BaseModel):
     clob_api_url: str = "https://clob.polymarket.com"
     polymarket_data_api_url: str = "https://data-api.polymarket.com"
     clob_ws_url: str = "wss://ws-subscriptions-clob.polymarket.com/ws/market"
+    subgraph_api_url: str = (
+        "https://api.thegraph.com/subgraphs/name/polymarket/matic-markets-7"
+    )
     kalshi_env: Literal["prod", "demo"] = "prod"
     kalshi_api_url: str | None = None
     kalshi_ws_url: str | None = None
