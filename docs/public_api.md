@@ -1035,9 +1035,8 @@ instrument whose tick changes, including when the new value is missing or
 malformed. Read `tick_observation.status` and `tick_observation.source_timestamp`
 for the constraint event. The snapshot's `timestamp` and `last_book_hash`
 still identify the last depth update. An initial book can supply both
-`tick_size` and `minimum_order_size`. See the [WebSocket constraint
-contract](stream_recording_contract.md#polymarket-websocket-constraints) for
-reconnects, raw evidence, and recording semantics.
+`tick_size` and `minimum_order_size`. See the
+[managed-feed contract](managed-book-feeds.md) for generation and reset semantics.
 
 ## Managed public books
 
@@ -1066,13 +1065,12 @@ separate `pmkt.catalog` facade.
 
 `MarketCatalogService` remains the mutable maintenance service and the CLI
 `query` command exposes an unmanaged DuckDB connection. Use `pmkt.catalog` for
-the pinned reader and bounded managed query result. WebSocket clients retain their transport behavior; the decimal state-map change is documented above. The two
-`stream_*_order_book_data` recording entrypoints now implement
-[the simplified recording contract](stream_recording_contract.md). Historical
-storage-profile arguments are removed; use `mode`, `depth_check_interval_s`,
-`depth_on_best_price_change` and `raw_messages`. Both modes retain public trade
-observations. `pmkt.streaming.export_recording` exports committed SQLite rows
-from stopped recordings, including after an interrupted process.
+the pinned reader and bounded managed query result. Use
+`pmkt.streaming.capture_raw_ws` for standalone capture or
+`pmkt.streaming.NonblockingCaptureSink` with a managed feed.
+`pmkt.streaming.RawCaptureReplay` reads sealed sessions and archived MT-P
+hourly captures through the same book kernel. See the
+[raw capture contract](raw_capture_contract.md).
 
 ## Optional dependencies
 

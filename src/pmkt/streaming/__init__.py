@@ -9,9 +9,7 @@ _EXPORTS = {
     **dict.fromkeys(("BookFrameObservation", "ManagedBookFeed", "PublicBook", "PublicBookHealth"), "managed_feed"),
     **dict.fromkeys(("RawCaptureReplay", "ReplayGap"), "book_replay"),
     "NonblockingCaptureSink": "raw_capture",
-    "RecordingOptions": "recording",
     "capture_raw_ws": "raw_capture",
-    "export_recording": "recording_store",
 }
 __all__ = list(_EXPORTS)
 

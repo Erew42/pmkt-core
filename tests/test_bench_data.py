@@ -34,12 +34,12 @@ def test_sample_capture_provenance_and_isolated_staging(tmp_path):
         assert dataset.provenance == again.provenance
 
 
-def test_manifest_paired_sources_parquet_and_selected_measurements(tmp_path):
+def test_manifest_selected_captures_and_parquet_workloads(tmp_path):
     files = ["a.jsonl.gz", "b.jsonl.gz"]
     for name in files:
         shutil.copyfile(FIXTURES / "polymarket_00.jsonl.gz", tmp_path / name)
     pq.write_table(pa.table({'q"uote': [3, 5, 8]}), tmp_path / "book.parquet")
-    manifest = {"captures": files, "merge_groups": [files], "parquet": ["book.parquet"]}
+    manifest = {"captures": files, "parquet": ["book.parquet"]}
     (tmp_path / "bench-manifest.json").write_text(
         json.dumps(manifest), encoding="utf-8"
     )
@@ -47,10 +47,12 @@ def test_manifest_paired_sources_parquet_and_selected_measurements(tmp_path):
     with workloads(
         tmp_path,
         42,
-        lambda n: n.endswith("parquet.1"),
+        lambda n: n.endswith("parquet.1") or n == "python.inspect_capture.polymarket.2",
     ) as (meta, cases):
-        assert meta["merge_groups"] == [files]
-        arrow, pandas, scan = (c.run() for c in cases)
+        assert [capture["path"] for capture in meta["captures"]] == files
+        inspection, *parquet_cases = cases
+        assert inspection.run()["frame_count"] == inspection.units_per_call == 205
+        arrow, pandas, scan = (c.run() for c in parquet_cases)
         assert (
             arrow.to_pylist()
             == pandas.to_dict("records")
@@ -58,19 +60,11 @@ def test_manifest_paired_sources_parquet_and_selected_measurements(tmp_path):
         )
         assert isinstance(scan[0], int)
         # The zero-copy C-stream import is one op; pandas and DuckDB touch each row.
-        assert [(c.units_per_call, c.unit) for c in cases] == [
+        assert [(c.units_per_call, c.unit) for c in parquet_cases] == [
             (1, "ops"),
             (3, "rows"),
             (3, "rows"),
         ]
-    with workloads(tmp_path, 42, lambda n: n.startswith("native.merge_copies")) as (
-        _,
-        cases,
-    ):
-        (case,) = cases
-        result = case.run()
-        assert result["topbook_rows"] > 0 and case.units_per_call == 410
-        assert json.loads(result["summary"])["stats"]["repeats_merged"] > 0
 
 
 def test_fixture_shard_and_catalog_produce_results():

@@ -1,25 +1,13 @@
-//! Seeded generated cases for the public book, capture, merge and live boundaries.
-mod capture_fixture;
-
-use arrow_array::{BooleanArray, StringArray};
-use capture_fixture::{column, name, raw, root, seal};
-use chrono::{DateTime, SecondsFormat};
+//! Seeded generated cases for the public book and live feed.
 use num_bigint::BigInt;
 use pmkt_engine::{
-    BookMode, Result, ScaledDecimal as D, ShardFeed, Venue, VenueBooks,
+    BookMode, ScaledDecimal as D, ShardFeed, Venue, VenueBooks,
     book::QuotePolicy,
-    capture::{CaptureItem, inspect_session, read_session},
-    emit::{Version, reconstruct_merged, reconstruct_session},
     feed::FeedTimeouts,
     health::{Integrity, QualityFlag as F},
-    merge::{CopyMerge, EndReason, MergeOptions, SessionOccurrences, Stream},
 };
 use proptest::{prelude::*, test_runner::RngSeed};
 use serde_json::{Value, json};
-use std::fs;
-
-const MIDNIGHT_MS: i64 = 1_735_689_600_000;
-
 fn config(cases: u32) -> ProptestConfig {
     ProptestConfig {
         cases,
@@ -27,12 +15,6 @@ fn config(cases: u32) -> ProptestConfig {
         failure_persistence: None,
         ..ProptestConfig::default()
     }
-}
-
-fn utc(us: i64) -> String {
-    DateTime::from_timestamp_micros(us)
-        .unwrap()
-        .to_rfc3339_opts(SecondsFormat::Micros, false)
 }
 
 fn kalshi_book(id: &str, sid: i64, seq: i64, yes: &str, no: &str) -> Value {
@@ -61,22 +43,6 @@ fn changes(updates: &[Value]) -> Value {
     json!({"event_type":"price_change","market":"M","timestamp":"101","price_changes":updates})
 }
 
-fn stream(
-    copy: &str,
-    packets: &[(i64, Value)],
-) -> SessionOccurrences<impl Iterator<Item = Result<CaptureItem>>> {
-    let frames = packets
-        .iter()
-        .enumerate()
-        .map(|(i, (ms, msg))| {
-            let mut f = raw(i as u64 + 1, 1, "kalshi", msg.clone());
-            f["received_utc"] = json!(utc(ms * 1000));
-            Ok(CaptureItem::Frame(serde_json::from_value(f)?))
-        })
-        .collect::<Vec<_>>();
-    SessionOccurrences::new(Stream::new(copy, "conn"), "session", frames.into_iter())
-}
-
 proptest! {
     #![proptest_config(config(512))]
 
@@ -90,9 +56,9 @@ proptest! {
     ) {
         let mut books = VenueBooks::new(BookMode::kalshi(), ["a", "b", "c"]);
         let mut packets = vec![
-            (1, kalshi_book("a", sid, first, ".3", ".6")),
-            (2, kalshi_book("b", sid, first + 1, ".3", ".6")),
-            (3, kalshi_delta("c", sid + 1, 10)), // A new SID has no sequence predecessor.
+            kalshi_book("a", sid, first, ".3", ".6"),
+            kalshi_book("b", sid, first + 1, ".3", ".6"),
+            kalshi_delta("c", sid + 1, 10), // A new SID has no sequence predecessor.
         ];
         let gap_seq = first + 1 + jump;
         let bad = if on_snapshot {
@@ -100,17 +66,15 @@ proptest! {
         } else {
             kalshi_delta("a", sid, gap_seq)
         };
-        packets.push((4, bad));
+        packets.push(bad);
         for j in 1..=followups {
-            packets.push((4 + j, kalshi_delta("a", sid, gap_seq + j)));
+            packets.push(kalshi_delta("a", sid, gap_seq + j));
         }
-        packets.push((
-            5 + followups,
-            kalshi_book("a", sid, gap_seq + followups + 1, ".3", ".6"),
+        packets.push(kalshi_book(
+            "a", sid, gap_seq + followups + 1, ".3", ".6",
         ));
-        let mut source = stream("a", &packets);
-        for (index, item) in source.by_ref().enumerate() {
-            let touched = books.apply(&item.unwrap().message, index as u64).unwrap();
+        for (index, message) in packets.iter().enumerate() {
+            let touched = books.apply(message, index as u64).unwrap();
             if index == 2 {
                 prop_assert_eq!(touched.len(), 1);
                 prop_assert_eq!(
@@ -130,11 +94,6 @@ proptest! {
                 prop_assert_eq!(books.get("a").unwrap().flags().contains(&F::SeqGap), !last);
             }
         }
-        let coverage = source.finish();
-        prop_assert_eq!(coverage.counts.sequence_gaps, 1);
-        prop_assert_eq!(coverage.intervals.len(), 2);
-        prop_assert_eq!(coverage.intervals[0].end_reason, EndReason::SequenceGap);
-        prop_assert_eq!(coverage.intervals[1].start_us, 4_000);
     }
 
     #[test]
@@ -175,89 +134,6 @@ proptest! {
         prop_assert_eq!(q[0].ask.unwrap().price, price(ask));
         prop_assert_eq!(q[1].bid.unwrap().price, price(10_000 - ask));
         prop_assert_eq!(q[1].ask.unwrap().price, price(10_000 - bid));
-    }
-
-    #[test]
-    fn kalshi_epochs_and_repeat_multiplicity(
-        day in 0_i64..365,
-        high in 100_i64..50_000,
-        c in 2_i64..90,
-        repeats_a in 1_usize..7,
-        repeats_b in 1_usize..7,
-    ) {
-        let day = MIDNIGHT_MS + day * 86_400_000;
-        let delta = |clock, ms| {
-            let mut m = kalshi_delta("a", 1, 1);
-            m["msg"]["clock"] = json!(clock);
-            m["msg"]["ts_ms"] = json!(day + ms);
-            m
-        };
-        let snap = |clock: Option<i64>, ms| {
-            let mut m = kalshi_book("a", 1, 1, ".3", ".6");
-            if let Some(v) = clock {
-                m["msg"]["clock"] = json!(v);
-            }
-            m["sending_ts_ms"] = json!(day + ms);
-            m
-        };
-        let copies = |n: usize| {
-            (0..n)
-                .map(|i| (day - 20 + i as i64, delta(high, -20)))
-                .collect::<Vec<_>>()
-        };
-        let mut a = copies(repeats_a);
-        let mut b = copies(repeats_b);
-        // Only A resets, without reconnecting, after midnight. B's old high
-        // clock cannot pull C to an earlier time in the new epoch.
-        a.extend([
-            (day + 1, snap(Some(1), 1)),
-            (day + 5, delta(c, 5)),
-            (day + 11, snap(Some(c), 10)),
-            (day + 12, delta(c + 1, 7)),
-            (day + 20, snap(Some(0), 20)),
-            (day + 30, snap(None, 30)),
-        ]);
-        b.push((day + 3, delta(high + 1, 3)));
-        for s in [&mut a, &mut b] {
-            for (i, (_, m)) in s.iter_mut().enumerate() {
-                m["seq"] = json!(i + 1);
-            }
-        }
-        let mut rows = vec![];
-        let stats = CopyMerge::new(Venue::Kalshi, MergeOptions::default())
-            .unwrap()
-            .merge([stream("a", &a), stream("b", &b)], |m| {
-                rows.push(m);
-                Ok(())
-            })
-            .unwrap();
-        let n = repeats_a.max(repeats_b);
-        prop_assert_eq!(rows.len(), n + 7);
-        prop_assert!(rows[..n].iter().all(|r| r.message["msg"]["clock"] == high));
-        prop_assert_eq!(stats.repeats_merged, repeats_a.min(repeats_b) as u64);
-        prop_assert_eq!(
-            rows[..n].iter().map(|r| r.occurrences.len()).sum::<usize>(),
-            repeats_a + repeats_b
-        );
-        let times: Vec<_> = rows[n..]
-            .iter()
-            .map(|r| (r.order_ms - day, r.checkpoint))
-            .collect();
-        prop_assert_eq!(
-            times,
-            [
-                (1, true),
-                (3, false),
-                (5, false),
-                (7, true),
-                (7, false),
-                (20, true),
-                (30, true)
-            ]
-        );
-        for reason in ["decreased", "missing", "zero"] {
-            prop_assert_eq!(stats.snapshot_clock_fallbacks[reason], 1);
-        }
     }
 
     #[test]
@@ -500,278 +376,5 @@ proptest! {
             time + 4_000_000_001,
             [Some("liveness_expired"); 3],
         );
-    }
-}
-
-proptest! {
-    // Bound filesystem work separately from the in-memory generators.
-    #![proptest_config(config(24))]
-
-    #[test]
-    fn self_merge_replays_every_topbook_and_depth_column_in_file_order(
-        operations in prop::collection::vec((0_u8..7, 0_i64..10, -4_i64..5, any::<bool>()), 5..30),
-        batch_size in 1_usize..16,
-        v2 in any::<bool>(),
-    ) {
-        let version = if v2 { Version::V2 } else { Version::V1 };
-        for venue in [Venue::Polymarket, Venue::Kalshi] {
-            let mut previous = match venue {
-                Venue::Polymarket => poly_book("a"),
-                Venue::Kalshi => kalshi_book("a", 1, 1, ".3", ".6"),
-            };
-            let mut frames = vec![raw(1, 1, venue.as_str(), previous.clone())];
-            let mut generation = 1;
-            let mut sequence = 1;
-            for &(action, book_clock, jitter, other) in &operations {
-                let id = if other { "b" } else { "a" };
-                let seq = frames.len() as u64 + 1;
-                let ms = MIDNIGHT_MS + jitter;
-                if action == 0 {
-                    generation += 1;
-                    sequence = 0;
-                }
-                sequence += if action == 1 { 3 } else { 1 };
-                let snapshot = action == 2 || action == 0;
-                let mut msg = match venue {
-                    Venue::Kalshi => {
-                        let mut msg = if snapshot {
-                            kalshi_book(id, 1, sequence, ".3", ".6")
-                        } else {
-                            kalshi_delta(id, 1, sequence)
-                        };
-                        msg["sending_ts_ms"] = json!(ms);
-                        msg["msg"]["clock"] = json!(book_clock);
-                        if !snapshot { msg["msg"]["ts_ms"] = json!(ms); }
-                        msg
-                    }
-                    Venue::Polymarket => {
-                        let mut msg = if snapshot {
-                            poly_book(id)
-                        } else {
-                            changes(&[change(id, "BUY", ".6", if other { "0" } else { "2" })])
-                        };
-                        msg["timestamp"] = json!(ms.to_string());
-                        msg
-                    }
-                };
-                if action == 3 { msg = previous.clone(); }
-                let payload = if action == 4 { json!([previous, msg]) } else { msg.clone() };
-                let mut frame = raw(seq, generation, venue.as_str(), payload);
-                if action == 5 {
-                    frame["frame_type"] = json!("transport_error");
-                    frame["direction"] = json!("local");
-                } else {
-                    previous = msg;
-                }
-                frame["received_utc"] = json!(utc(ms * 1000 + book_clock));
-                frame["received_monotonic_ns"] = json!(book_clock * 100_000_000);
-                frames.push(frame);
-            }
-            let path = root();
-            seal(&path, 1, &frames, None);
-            let mut expected = vec![];
-            reconstruct_session(&path, version, batch_size, |b| {
-                expected.push((b.topbook, b.depth));
-                Ok(())
-            }).unwrap();
-            let mut actual = vec![];
-            reconstruct_merged(venue, vec![("a".into(), "conn".into(), path)], version, batch_size, |b| {
-                actual.push((b.topbook, b.depth));
-                Ok(())
-            }, |_| Ok(())).unwrap();
-            prop_assert_eq!(actual, expected);
-        }
-    }
-
-    #[test]
-    fn file_order_corrective_limits(
-        unrelated in 13_usize..18,
-        ns in 249_999_998_u64..250_000_003,
-    ) {
-        let path = root();
-        let mut packets = vec![poly_book("a"), changes(&[change("a", "BUY", ".6", "2")])];
-        packets.extend((0..unrelated).map(|_| json!({"event_type":"last_trade_price"})));
-        packets.push(changes(&[change("a", "BUY", ".6", "0")]));
-        let last = packets.len() - 1;
-        let frames = packets
-            .into_iter()
-            .enumerate()
-            .map(|(i, m)| {
-                let mut f = raw(i as u64 + 1, 1, "polymarket", m);
-                f["received_monotonic_ns"] = json!(if i == last { ns } else { 0 });
-                f
-            })
-            .collect::<Vec<_>>();
-        seal(&path, 1, &frames, None);
-        let mut health = vec![];
-        reconstruct_session(&path, Version::V2, 1, |b| {
-            health.extend(column::<BooleanArray>(&b.topbook, "book_integrity_valid").iter());
-            Ok(())
-        })
-        .unwrap();
-        prop_assert_eq!(
-            health,
-            [
-                Some(true),
-                Some(false),
-                Some(unrelated + 1 < 16 && ns < 250_000_000)
-            ]
-        );
-    }
-
-    #[test]
-    fn verified_chunks_across_midnight(
-        missing in 1_u64..8,
-        truncate in 1_usize..12,
-        duplicate in any::<bool>(),
-    ) {
-        let path = root();
-        let mut first = raw(1, 1, "polymarket", poly_book("a"));
-        first["received_utc"] = json!(utc(MIDNIGHT_MS * 1000 - 1));
-        seal(&path, 1, &[first], None);
-        let next = missing + 2;
-        let mut second = raw(next, 1, "polymarket", poly_book("a"));
-        second["received_utc"] = json!(utc(MIDNIGHT_MS * 1000));
-        let mut third = second.clone();
-        third["local_frame_seq"] = json!(if duplicate { next } else { next + 1 });
-        seal(&path, next, &[second, third], Some("archived"));
-        let gz = fs::read(path.join(name(1))).unwrap();
-        fs::write(
-            path.join("chunk_000002.jsonl.gz.part"),
-            &gz[..gz.len() - truncate],
-        )
-        .unwrap();
-        fs::write(
-            path.join("chunk_000002.jsonl.gz.manifest.json.tmp"),
-            b"{\"sha256\":",
-        )
-        .unwrap();
-        let mut items = read_session(&path, true).unwrap();
-        prop_assert!(matches!(
-            items.next().unwrap().unwrap(),
-            CaptureItem::Frame(_)
-        ));
-        let CaptureItem::Gap(gap) = items.next().unwrap().unwrap() else {
-            panic!("missing in-band gap")
-        };
-        prop_assert_eq!(
-            (
-                gap.first_missing,
-                gap.last_missing,
-                gap.missing_frame_count()
-            ),
-            (2, 1 + missing, missing)
-        );
-        prop_assert!(matches!(
-            items.next().unwrap().unwrap(),
-            CaptureItem::Frame(_)
-        ));
-        if duplicate {
-            prop_assert!(items.next().unwrap().is_err());
-            prop_assert!(inspect_session(&path).is_err());
-        } else {
-            let report = inspect_session(&path).unwrap();
-            prop_assert_eq!(report.frame_count, 3);
-            prop_assert_eq!(report.incomplete_files.len(), 2);
-            prop_assert_eq!(report.first_received_utc, Some(utc(MIDNIGHT_MS * 1000 - 1)));
-            prop_assert_eq!(report.last_received_utc, Some(utc(MIDNIGHT_MS * 1000)));
-        }
-    }
-
-    #[test]
-    fn collision_keys_and_millisecond_rounding(
-        backstep in 1_i64..100_000,
-        ms in 1_i64..200_000,
-        above_half in any::<bool>(),
-        batch_size in 1_usize..9,
-    ) {
-        let a = root();
-        let b = root();
-        let before_midnight = MIDNIGHT_MS * 1000 - 1;
-        let mut snap = poly_book("a");
-        snap["timestamp"] = json!(format!("{ms}.000{}", if above_half { 501 } else { 499 }));
-        let mut first = raw(1, 1, "polymarket", json!([snap, snap]));
-        first["received_utc"] = json!(utc(before_midnight));
-        let mut after = snap.clone();
-        after["timestamp"] = json!((ms + 1).to_string());
-        let mut second = raw(2, 1, "polymarket", after);
-        second["received_utc"] = json!(utc(before_midnight - backstep));
-        seal(&a, 1, &[first, second], None);
-        // An independent observation on B shares A's wall time but has a
-        // different exchange time. Repeated snapshots on A are real wire events.
-        let mut other = snap;
-        other["timestamp"] = json!((ms + 2).to_string());
-        let mut frame = raw(1, 1, "polymarket", other);
-        frame["received_utc"] = json!(utc(before_midnight));
-        seal(&b, 1, &[frame], None);
-        for merged in [false, true] {
-            let mut top = vec![];
-            let mut depth = vec![];
-            let mut exchange = vec![];
-            let mut gather = |batch: pmkt_engine::emit::QuoteBatches| {
-                for (target, rows, field) in [
-                    (&mut top, &batch.topbook, "received_at_utc"),
-                    (&mut depth, &batch.depth, "received_at_utc"),
-                    (&mut exchange, &batch.topbook, "exchange_ts_utc"),
-                ] {
-                    target.extend(
-                        column::<StringArray>(rows, field)
-                            .iter()
-                            .map(|s| s.unwrap().to_owned()),
-                    );
-                }
-                Ok(())
-            };
-            if merged {
-                reconstruct_merged(
-                    Venue::Polymarket,
-                    vec![
-                        ("a".into(), "c".into(), a.clone()),
-                        ("b".into(), "c".into(), b.clone()),
-                    ],
-                    Version::V2,
-                    batch_size,
-                    &mut gather,
-                    |_| Ok(()),
-                )
-                .unwrap();
-            } else {
-                reconstruct_session(&a, Version::V2, batch_size, &mut gather).unwrap();
-            }
-            let count = if merged { 4 } else { 3 };
-            // The fractional venue timestamp has no integer merge-order key;
-            // inspect its event independently, irrespective of merged ordering.
-            let exact = DateTime::from_timestamp_micros(ms * 1000 + i64::from(above_half)).unwrap();
-            let expected_exchange = exact.to_rfc3339_opts(
-                if exact.timestamp_subsec_micros() == 0 {
-                    SecondsFormat::Secs
-                } else {
-                    SecondsFormat::Micros
-                },
-                false,
-            );
-            prop_assert_eq!(
-                exchange.iter().filter(|&t| t == &expected_exchange).count(),
-                2
-            );
-            prop_assert_eq!(top.len(), count);
-            prop_assert_eq!(depth.len(), count * 2);
-            for (i, t) in top.iter().enumerate() {
-                prop_assert_eq!(&depth[2 * i..2 * i + 2], [t.as_str(), t.as_str()]);
-                if i > 0 {
-                    prop_assert!(top[i - 1] < *t);
-                }
-            }
-            if !merged {
-                let instants: Vec<_> = top
-                    .iter()
-                    .map(|s| DateTime::parse_from_rfc3339(s).unwrap().timestamp_micros())
-                    .collect();
-                prop_assert_eq!(
-                    instants,
-                    [before_midnight, before_midnight + 1, before_midnight + 2]
-                );
-            }
-        }
     }
 }

@@ -17,7 +17,6 @@ if TYPE_CHECKING:
 
 _LAZY_MODULES: dict[str, str] = {
     "client": "pmkt.exchanges.kalshi.client",
-    "order_book_stream": "pmkt.exchanges.kalshi.order_book_stream",
     "ws": "pmkt.exchanges.kalshi.ws",
 }
 
@@ -26,10 +25,6 @@ _LAZY_ATTRS: dict[str, tuple[str, str]] = {
     "AsyncKalshiWebSocketClient": (
         "pmkt.exchanges.kalshi.ws",
         "AsyncKalshiWebSocketClient",
-    ),
-    "DEFAULT_KALSHI_ORDER_BOOK_STREAM_ROOT": (
-        "pmkt.exchanges.kalshi.order_book_stream",
-        "DEFAULT_KALSHI_ORDER_BOOK_STREAM_ROOT",
     ),
     "KalshiBookSnapshot": ("pmkt.exchanges.kalshi.ws", "KalshiBookSnapshot"),
     "KalshiFilter": ("pmkt.records", "KalshiFilter"),
@@ -81,10 +76,6 @@ _LAZY_ATTRS: dict[str, tuple[str, str]] = {
     "parse_kalshi_websocket_error": (
         "pmkt.exchanges.kalshi.ws",
         "parse_kalshi_websocket_error",
-    ),
-    "stream_kalshi_order_book_data": (
-        "pmkt.exchanges.kalshi.order_book_stream",
-        "stream_kalshi_order_book_data",
     ),
 }
 

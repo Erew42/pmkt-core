@@ -189,13 +189,6 @@ impl ComplementaryRecovery {
     pub fn next_deadline_ns(&self) -> Option<u64> {
         self.pending.values().filter_map(|p| p.deadline).min()
     }
-    pub(crate) fn expired_instruments(&self, count: u64, now_ns: u64) -> Vec<String> {
-        self.pending
-            .iter()
-            .filter(|(_, p)| Self::expired(p, count, now_ns))
-            .map(|(id, _)| id.clone())
-            .collect()
-    }
     pub(crate) fn forget(&mut self, instrument: &str) {
         self.pending.remove(instrument);
     }

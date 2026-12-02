@@ -21,8 +21,7 @@ columns and dtypes run `pmkt schema show <version>`; this page is a map, not a s
   from it (`PolygonCtfClient`, `CTF_CONTRACT_ADDRESS`, source `polygon_ctf`).
 - **Kalshi ticker and `instrument_id`.** One ticker holds both outcomes:
   `topbook.v1` and `depth.v1` use `<ticker>:YES` and `<ticker>:NO`, while
-  `recording.v1` and the managed feed keep only `<ticker>:YES`. Trades are
-  recorded against `<ticker>:YES` at the YES price.
+  the managed feed exposes the YES book using the native ticker.
 - **MVE.** Kalshi parlay-style markets, kept apart from conventional ones:
   `mve_filter` on listings, `KXMVE` prefix (`KALSHI_LEGACY_MVE_PREFIX`), catalog
   `native_family` `kalshi_mve`.
@@ -38,8 +37,8 @@ columns and dtypes run `pmkt schema show <version>`; this page is a map, not a s
   (`kalshi_public_subscription_payload`). True: the NO ladder arrives on the YES
   price scale (its lowest value is a direct YES ask); false: it is a direct NO bid
   (`project_kalshi_quotes`). Legacy capture settings store it; absent means true
-  (`resolve_kalshi_use_yes_price`). `recording.v1` and the managed feed hard-code
-  true (`VenueBooks`), so their asks are the NO ladder as received. **Trap:**
+  (`resolve_kalshi_use_yes_price`). the managed feed uses
+  true, so its asks are the NO ladder as received. **Trap:**
   `depth.v1` `outcome=NO` rows copy the native NO ladder uncomplemented, so
   `price_dollars` is YES-scale in historical reconstructed captures with the
   flag true and NO-scale for REST polls (`source=rest_poll`,
@@ -48,7 +47,7 @@ columns and dtypes run `pmkt schema show <version>`; this page is a map, not a s
   not the book side consumed: `yes` means a YES ask was lifted (taker bought YES
   or sold NO). The venue deprecates it for `taker_outcome_side` (same values);
   `taker_book_side` `bid` also means `yes`. Stored unnormalized as
-  `trade.v1.aggressor_side` and `recording_trades.v1.reported_side`.
+  `trade.v1.aggressor_side`.
 - **Trap: Data API v2 `taker_only`.** `/v2/trades` defaults to `taker_only=true`,
   which drops maker fills, and rows carry no maker/taker role. Core always sends
   `taker_only=false` (`trades_page`, `market_trades_page`) and, for full wallet
@@ -58,30 +57,21 @@ columns and dtypes run `pmkt schema show <version>`; this page is a map, not a s
 
 - **Raw capture.** `record-raw-ws` stores verbatim public messages and transport
   controls as `<venue>.public_raw_frame.v1` envelopes with per-chunk JSON
-  manifests. It is separate from normalized `recording.v1`; collector receive
-  times are not network arrival times, and a local hash chain does not prove
-  network losslessness. See the [artifact contract](raw_capture_contract.md).
-- **Copy.** One machine's raw capture of the same feeds that other machines also
-  recorded. `pmkt.streaming.copy_merge` merges copies by message content (Kalshi
-  ignoring per-connection `sid`, `seq`, `sending_ts_ms`) into one stream ordered
-  by venue time; Kalshi snapshots, which carry no venue time, are placed by
-  their exchange `clock`. See [copy_merge.md](copy_merge.md).
+  manifests. Timestamps describe collector receipt. A local hash chain
+  verifies stored evidence. See the [artifact contract](raw_capture_contract.md).
 - **Topbook, depth.** `topbook.v1`: best bid/ask per instrument. `depth.v1`: one
   row per level of a full-book snapshot (`is_delta` is always false).
-  `recording.v1` equivalents: `recording_topbook.v1`, `recording_book_snapshots.v1`
-  with `recording_book_levels.v1`.
 - **Snapshot and delta.** Polymarket `book` is a snapshot, `price_change` a delta
   (`MarketBookState`); Kalshi `orderbook_snapshot` / `orderbook_delta`
   (`KalshiOrderBookState`). Persisted depth is always full state.
 - **Sequence.** Kalshi `seq` and `sid` (`venue_sequence`, `venue_sid`) run per
   subscription, not per market, so forward jumps within one market are normal; a
   real gap sets `seq_gap`. `local_sequence` is capture-local order; Polymarket has
-  `book_hash` and no sequence. `recording.v1` uses `record_sequence`,
-  `source_sequence`, `connection_generation`.
+  `book_hash` and no sequence.
 - **Book validity.** Legacy rows carry `valid_state` and `quality_flags`
   (`crossed_book`, `empty_bid`, `no_initial_snapshot`). `book_integrity_valid`
   exists only in `.v2` schemas (`INTEGRITY_SCHEMA_VERSIONS`); absent means
-  unknown, never true. `recording.v1` has `initialized`, `integrity_valid`, `quote_valid`.
+  unknown.
 - **Managed feed.** `pmkt.streaming.ManagedBookFeed`: in-memory live public depth,
   no REST. It returns detached `PublicBook` and `PublicBookHealth`; re-read both
   for every decision. Kalshi needs an injected `ReadAuthHeaderProvider`.
@@ -90,9 +80,8 @@ columns and dtypes run `pmkt schema show <version>`; this page is a map, not a s
 
 - **Capture.** Recording a live feed, since neither venue documents a historical
   book endpoint (`/book`, `/markets/{ticker}/orderbook` are current only).
-  `stream-books` and `stream-kalshi-books` write `recording.v1` (`BookRecorder`,
-  `RecordingOptions.mode` `topbook` or `full`). Older profile runs use
-  `collector_run_id` and `run_manifest.v1`.
+  Use `record-raw-ws` or `NonblockingCaptureSink` to persist frames, and
+  `RawCaptureReplay` to read books in capture order.
 - **Catalog, census, discovery.** `data/markets` (`pmkt markets`). A census is the
   full list of current nonterminal markets per stream (`polymarket`,
   `kalshi-conventional`, `kalshi-mve`); discovery finds markets created since a

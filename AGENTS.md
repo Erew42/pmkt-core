@@ -24,8 +24,7 @@ Git root.
   provenance. Removing, renaming, or reinterpreting a persisted column or raw
   field requires a deliberate schema migration.
 - Normalize venue payloads at one boundary. Retain the raw payload or its hash
-  where required by the schema or workflow. Keep raw messages off by default
-  for `recording.v1` (`RecordingOptions.raw_messages=False`).
+  where required by the schema or workflow.
 - Preserve the distinct meanings of artifact, normalized-row, and
   source-payload hashes.
 - Keep Kalshi authentication behind the narrow read-auth protocol. Reject write

@@ -85,18 +85,14 @@ installed version.
   Usage errors keep the CLI's exit 2. Inspect immutable files. Counts cover the
   observed sealed files. Managed capture's open marker and final seal inventory
   can flag an incomplete tail. Standalone collector state is advisory.
-- `collect-books` / `stream-books`: collect or stream public Polymarket books.
-- `collect-kalshi-books` / `stream-kalshi-books`: collect or stream Kalshi
-  books. Only `stream-kalshi-books` takes read auth, through
-  `--header-provider` and a separately installed provider; core never loads a
-  private key.
+- `collect-books` and `collect-kalshi-books`: collect current public books over REST.
 - `record-raw-ws`: capture verbatim public WebSocket frames for one connection
-  and its reconnects in rotating gzip JSONL chunks (POSIX). This uses the separate
-  [raw capture contract](docs/raw_capture_contract.md), not `recording.v1`.
+  and its reconnects in rotating gzip JSONL chunks (POSIX).
+  See the [raw capture contract](docs/raw_capture_contract.md).
   Supply `--venue polymarket|kalshi`, `--markets LIST.json`, absolute
   `--runs-root RUNS` and `--root RUNS/RUN/INSTANCE`, and `--end-utc` with an
-  explicit UTC ISO timestamp. Kalshi requires the same
-  `--header-provider MODULE:ATTRIBUTE` injection as `stream-kalshi-books`.
+  explicit UTC ISO timestamp. Kalshi requires a separately installed read-auth
+  provider passed as `--header-provider MODULE:ATTRIBUTE`.
   Optional overrides are `--chunk-seconds`, `--gzip-level`, `--lag-warn-ms`,
   `--low-free` (warning only, in bytes), `--critical-free` (pause writing and
   count dropped frames, in bytes), and `--gap-reconnect-min-interval` (seconds
@@ -115,53 +111,12 @@ installed version.
 
 ## Excluded interfaces
 
-Matching, tracking, opportunity scans, replay/strategy workflows, credentials,
+Matching, tracking, opportunity scans, strategy workflows, credentials,
 deployment, execution, ledger, alerts, soak, runtime backup, and operator
 commands belong to `pmkt-trading`. They are not registered by this package.
 
-## Stream recording
+## Command defaults
 
-`stream-books` and `stream-kalshi-books` use `recording.v1`: SQLite WAL during
-recording, then verified Parquet exports. `--mode full` is the default;
-`--mode topbook` omits full-depth snapshots. Both retain public trade reports.
-
-- `--depth-check-interval-s 10`: check every ten seconds and save depth only
-  when the book differs from the last saved snapshot.
-- `--depth-on-best-price-change`: also save depth after best bid/ask changes.
-- `--depth-check-interval-s off --depth-on-best-price-change`: use price changes
-  as the only ongoing depth trigger. Initial and recovery snapshots remain; a
-  graceful stop saves a final snapshot only if depth changed since the last one.
-- `--raw-messages`: additionally save diagnostic decoded messages to JSONL.
-
-Use repeated `--token-id` / `--ticker` or a `--markets` Parquet file to select
-instruments. Each invocation uses one connection. Duration, message limit,
-reconnect budget and transport bounds are options with defaults: without
-`--duration` a run records for 300 seconds. Kalshi requires
-`--header-provider MODULE:ATTRIBUTE` and subscribes to public books, trades and
-market lifecycle messages.
-
-The old profile/version/override matrix, eligibility and acceptance flags,
-Parquet live-backend selection, segment rotation and connection-group/process
-flags are retired. Reports use `complete`, `partial` or `failed`; partial/failed
-CLI runs exit nonzero. Missing eligibility metadata does not downgrade an intact
-book. See [the recording contract](docs/stream_recording_contract.md).
-
-Use `pmkt.streaming.export_recording(run_directory)` in Python to export
-committed rows from a stopped SQLite recording. An active recorder is locked
-against concurrent export. `dataset validate-manifest` validates the exported
-`recording.v1` manifest and files.
-
-Recording connection options inherit `WebSocketRetryBudget` and
-`WebSocketTransportSettings` when omitted. Explicit `--max-reconnects 0`
-disables replacement attempts. Finite capture budgets remain distinct from
-managed feeds' unlimited replacements and capped delay. Polymarket heartbeat
-and corrective-grace policies are owned by its WebSocket and recovery modules.
-
-Recording option ownership: `stream-books` and `stream-kalshi-books` inherit
-sampling and retention from `RecordingOptions`, and duration from `record_feed`.
-Both commands show the effective duration, mode, and depth-check defaults in help.
-Only explicit overrides are forwarded, including `--depth-check-interval-s off`
-and negative boolean flags. Raw messages remain off by default.
 `record-topbooks` retains `TOPBOOK_CLI_DURATION_S` as its bounded-session preset;
 the Python API still makes one cycle when both bounds are omitted. Its interval
 and observational age defaults come from `record_topbooks`;
@@ -200,7 +155,6 @@ pmkt-bench run --warmup 2 --iterations 20 --alternate --output candidate.json
 pmkt-bench compare baseline.json candidate.json --threshold 10 --fail-on-regression
 pmkt-bench run --data-dir /path/to/input --case 'native.*' --seconds 2 --output read-plane.json
 pmkt-bench criterion --source-root . --output rust-fixture.json
-pmkt-bench criterion --source-root . --data-dir /path/to/sealed/session --filter '^capture/' --output rust-session.json
 ```
 
 Each case reports elapsed **seconds per complete call**. Percentiles use linear interpolation
@@ -228,18 +182,18 @@ Use a directory containing recorder sessions and/or Parquet files, or select inp
 ```json
 {
   "captures": ["pc/polymarket_00/session", "vm1/polymarket_00/session"],
-  "merge_groups": [["pc/polymarket_00/session", "vm1/polymarket_00/session"]],
   "parquet": ["research/orderbook.parquet"]
 }
 ```
 
 An optional `catalogs` array selects published market-history manifests. Keep their
-referenced Parquet paths relative to the input root. Native inspect, reconstruct and
-merge traverse entire selected sessions. Book update cases predecode at most 1,024
+referenced Parquet paths relative to the input root. Python inspection verifies each
+selected session. Book update cases predecode at most 1,024
 envelopes. A Kalshi ticker whose sample starts with deltas gets a synthetic snapshot holding
 every level they touch, so updates apply to nonempty books; such books may cross. Parquet materialization uses up to 65,536 rows per file and the DuckDB
 scan aggregates one column over every row.
 
 The JSON report includes input hashes, per-case work counts, source identity and
 machine metadata. Use multiple independent runs to distinguish sustained changes
-from host variation. Criterion requires Cargo and the public core source checkout.
+from host variation. Criterion uses synthetic book and feed inputs and requires
+Cargo and the public core source checkout.

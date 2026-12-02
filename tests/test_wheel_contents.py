@@ -34,13 +34,23 @@ FORBIDDEN_WHEEL_FILES = {
     "pmkt/auth.py",
     "pmkt/polymarket_paper_canary.py",
     "pmkt/data/historical_books.py",
+    "pmkt/data/recording_schema.py",
     "pmkt/data/sports_corpus.py",
     "pmkt/exchanges/adapter.py",
     "pmkt/exchanges/kalshi/auth.py",
+    "pmkt/exchanges/kalshi/order_book_stream.py",
+    "pmkt/exchanges/polymarket/order_book_stream.py",
     "pmkt/exchanges/polymarket/sdk.py",
     "pmkt/exchanges/polymarket/subgraph.py",
     "pmkt/resolution/evm_logs.py",
     "pmkt/streaming/collector.py",
+    "pmkt/streaming/copy_coverage.py",
+    "pmkt/streaming/copy_merge.py",
+    "pmkt/streaming/copy_merge_books.py",
+    "pmkt/streaming/recording.py",
+    "pmkt/streaming/recording_feed.py",
+    "pmkt/streaming/recording_store.py",
+    "pmkt/streaming/trades.py",
     "pmkt/streaming/measurement.py",
 }
 
@@ -127,6 +137,8 @@ def test_built_wheel_contains_only_public_package(tmp_path: Path) -> None:
     assert "pmkt/py.typed" in names
     assert "pmkt/cli/raw_inspection.py" in names
     assert "pmkt/data/sqlite_wal.py" in names
+    assert "pmkt/streaming/book_replay.py" in names
+    assert "pmkt/streaming/raw_reader.py" in names
     assert "pmkt/text/taxonomy_data/token_aliases.json" in names
     assert metadata["Name"] == "pmkt"
     assert metadata["Version"] == "0.2.0"
@@ -181,15 +193,13 @@ assert {"pandas", "pyarrow", "duckdb"}.isdisjoint(sys.modules)
 from pmkt import _native
 assert {"pandas", "pyarrow", "duckdb"}.isdisjoint(sys.modules)
 assert pathlib.Path(_native.__file__).is_relative_to(pathlib.Path(sys.argv[1]))
-import pyarrow as pa
-stream = _native.reconstruct_raw_capture(".")["topbook"]
-assert pa.table(stream).num_rows == 0
-try:
-    pa.table(stream)
-except ValueError as error:
-    assert "consumed" in str(error)
-else:
-    raise AssertionError("reused a consumed stream")
+from pmkt.streaming import RawCaptureReplay
+shard = _native.ShardFeed("polymarket", "s", ["x"])
+shard.connected(1, 0)
+wire = b'{"event_type":"book","asset_id":"x","bids":[["0.4","1"]],"asks":[["0.6","2"]]}'
+assert shard.ingest("s", 1, wire, 1)[0]["book"]["bids"] == [("0.4", "1")]
+assert list(RawCaptureReplay(pathlib.Path.cwd())) == []
+assert {"pandas", "pyarrow", "duckdb"}.isdisjoint(sys.modules)
 from pmkt.data.manifests import build_run_manifest, write_manifest, validate_run_manifest
 from pmkt.provenance import implementation_identity
 identity = implementation_identity(pmkt.__file__, "pmkt").require_consistent()
@@ -422,7 +432,8 @@ from pmkt.resolution import KalshiResolutionResolver, PolygonCtfClient, Polymark
 
 native_shard = _native.ShardFeed("polymarket", "s", ["id"])
 revision: int = native_shard.health("id", 0)["metadata_revision"]
-capture: _native.ArrowStream = _native.reconstruct_raw_capture(Path("."))["depth"]
+native_shard.connected(1, 0)
+touched: list[str] = native_shard.ingest("s", 1, b"PING", 1, detach=False)
 
 snapshot = CatalogSnapshot.open_latest_history(Path("data/markets"), path_base=Path("."))
 result: CatalogQueryResult = snapshot.query(

@@ -77,9 +77,6 @@ def suite_main(
             "criterion", help="run the Rust suite in a core source checkout"
         )
         rust.add_argument("--source-root", type=Path, default=Path.cwd())
-        rust.add_argument(
-            "--data-dir", type=Path, help="one sealed session directory or chunk"
-        )
         rust.add_argument("--filter", default="", help="Criterion benchmark name regex")
         rust.add_argument("--sample-size", type=int, default=20)
         rust.add_argument("--warmup-seconds", type=float, default=1.0)
@@ -103,7 +100,6 @@ def suite_main(
 
             report = run_criterion(
                 args.source_root,
-                args.data_dir,
                 args.filter,
                 args.sample_size,
                 args.warmup_seconds,

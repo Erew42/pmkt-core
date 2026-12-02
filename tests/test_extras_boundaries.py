@@ -274,7 +274,11 @@ def test_streaming_command_names_the_missing_extra_without_network() -> None:
 
         sys.meta_path.insert(0, Blocker())
         from pmkt.cli.entrypoint import main
-        main(['stream-books', '--token-id', 'offline-test'])
+        main([
+            'record-raw-ws', '--venue', 'polymarket', '--markets', 'offline.json',
+            '--runs-root', '.', '--root', 'offline/capture',
+            '--end-utc', '2026-01-01T00:00:00Z',
+        ])
     """
     result = subprocess.run(
         [sys.executable, "-c", textwrap.dedent(code)],

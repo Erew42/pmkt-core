@@ -14,11 +14,6 @@ from typing import Annotated, Any, Optional
 import pandas as pd
 import typer
 
-from pmkt.streaming.recording import (
-    DEFAULT_DEPTH_CHECK_INTERVAL_S,
-    DEFAULT_RECORDING_DURATION_S,
-    DEFAULT_RECORDING_MODE,
-)
 from pmkt.tokens import flatten_token_ids
 from pmkt.exchanges.polymarket.clob import AsyncClobClient
 from pmkt.exchanges.read_auth import (
@@ -39,12 +34,6 @@ from pmkt.data.market_data import (
 from pmkt.data.normalize_books import kalshi_orderbook_to_topbook
 from pmkt.data.schemas import TOPBOOK_COLUMNS
 from pmkt.data.storage.parquet import read_parquet, write_parquet
-from pmkt.exchanges.ws_transport import (
-    DEFAULT_RECONNECT_ATTEMPTS,
-    WS_MAX_QUEUE_FRAMES,
-    WS_MAX_SIZE_BYTES,
-)
-
 from pmkt.cli.shared import error_exit, required_column, unique_nonempty_strings
 
 
@@ -103,10 +92,6 @@ def record_raw_ws(
         raise typer.Exit(code=1)
 
 
-DEFAULT_ORDER_BOOK_STREAM_ROOT = Path("generated/order_book_streams")
-DEFAULT_KALSHI_ORDER_BOOK_STREAM_ROOT = Path("generated/kalshi_order_book_streams")
-
-
 def _load_stream_collector(module_name: str, attribute_name: str) -> Any:
     try:
         module = importlib.import_module(module_name)
@@ -119,41 +104,6 @@ def _load_stream_collector(module_name: str, attribute_name: str) -> Any:
             )
         raise
     return getattr(module, attribute_name)
-
-
-async def _lazy_stream_order_book_data(*args: Any, **kwargs: Any) -> dict[str, Any]:
-    collector = _load_stream_collector(
-        "pmkt.exchanges.polymarket.order_book_stream", "stream_order_book_data"
-    )
-    kwargs.setdefault("ws_url", PmktConfig.from_env().clob_ws_url)
-    return await collector(*args, **kwargs)
-
-
-async def _lazy_stream_kalshi_order_book_data(
-    *args: Any, **kwargs: Any
-) -> dict[str, Any]:
-    collector = _load_stream_collector(
-        "pmkt.exchanges.kalshi.order_book_stream", "stream_kalshi_order_book_data"
-    )
-    kwargs.setdefault("ws_url", PmktConfig.from_env().resolved_kalshi_ws_url)
-    return await collector(*args, **kwargs)
-
-
-# Keep these module-level seams stable for callers and tests that replace collectors.
-stream_order_book_data = _lazy_stream_order_book_data
-stream_kalshi_order_book_data = _lazy_stream_kalshi_order_book_data
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 def _filter_markets(df, *, min_volume: float, min_liquidity: float):
@@ -174,24 +124,6 @@ def _token_ids_from_markets_df(markets_df, *, path: Path) -> list[str]:
     for value in markets_df[column].tolist():
         tokens.extend(flatten_token_ids(value))
     return unique_nonempty_strings(tokens)
-
-
-def _tokens_from_markets_parquet(markets_path: Path) -> list[str]:
-    markets_df = read_parquet(markets_path)
-    return _token_ids_from_markets_df(markets_df, path=markets_path)
-
-
-
-
-def _tickers_from_kalshi_markets_parquet(markets_path: Path) -> list[str]:
-    markets_df = read_parquet(markets_path)
-    ticker_col = required_column(
-        markets_df,
-        ("market_key", "ticker", "market_ticker"),
-        path=markets_path,
-        label="Kalshi markets",
-    )
-    return unique_nonempty_strings(markets_df[ticker_col])
 
 
 def _current_command() -> str:
@@ -657,110 +589,3 @@ def collect_kalshi_books(
             run_id=run_id,
         )
     )
-
-
-
-
-
-
-def stream_books(
-    token_id: Annotated[Optional[list[str]], typer.Option("--token-id", "-t", help="Instrument to record; repeat for multiple instruments.")] = None,
-    markets: Annotated[Optional[Path], typer.Option(help="Markets Parquet providing instrument IDs.")] = None,
-    output_dir: Annotated[Path, typer.Option(help="Root directory for recording runs.")] = DEFAULT_ORDER_BOOK_STREAM_ROOT,
-    run_name: Annotated[Optional[str], typer.Option(help="New run directory name.")] = None,
-    duration: Annotated[Optional[float], typer.Option(help="Recording duration in seconds; omitted uses record_feed default.", show_default=f"{DEFAULT_RECORDING_DURATION_S:g}")] = None,
-    max_messages: Annotated[Optional[int], typer.Option(help="Stop after this many source messages.")] = None,
-    mode: Annotated[Optional[str], typer.Option(help="topbook or full; omitted uses RecordingOptions.mode.", show_default=DEFAULT_RECORDING_MODE)] = None,
-    depth_check_interval_s: Annotated[Optional[str], typer.Option(help="Seconds between changed-book checks; 'off' disables them; omitted uses RecordingOptions.", show_default=f"{DEFAULT_DEPTH_CHECK_INTERVAL_S:g}")] = None,
-    depth_on_best_price_change: Annotated[Optional[bool], typer.Option(help="Save depth immediately on best bid/ask price changes; omitted uses RecordingOptions.")] = None,
-    raw_messages: Annotated[Optional[bool], typer.Option(help="Also save diagnostic raw_messages.jsonl; omitted uses RecordingOptions (opt-in retention).")] = None,
-    max_reconnects: Annotated[Optional[int], typer.Option(help="Bound on replacement connection attempts.", show_default=str(DEFAULT_RECONNECT_ATTEMPTS))] = None,
-    websocket_max_size_bytes: Annotated[Optional[int], typer.Option(show_default=str(WS_MAX_SIZE_BYTES))] = None,
-    websocket_max_queue_frames: Annotated[Optional[int], typer.Option(show_default=str(WS_MAX_QUEUE_FRAMES))] = None,
-) -> None:
-    """Record live books and public trades into SQLite, then export Parquet."""
-    instruments = list(dict.fromkeys(token_id or []))
-    if markets:
-        instruments = list(dict.fromkeys([*instruments, *_tokens_from_markets_parquet(markets)]))
-    if not instruments:
-        error_exit("provide --token-id or --markets")
-    overrides: dict[str, Any] = {
-        name: value for name, value in {
-            "duration_s": duration,
-            "mode": mode,
-            "depth_on_best_price_change": depth_on_best_price_change,
-            "raw_messages": raw_messages,
-            "max_reconnects": max_reconnects,
-            "websocket_max_size_bytes": websocket_max_size_bytes,
-            "websocket_max_queue_frames": websocket_max_queue_frames,
-        }.items() if value is not None
-    }
-    if depth_check_interval_s is not None:
-        overrides["depth_check_interval_s"] = _recording_interval(depth_check_interval_s)
-    try:
-        manifest = asyncio.run(stream_order_book_data(
-            instruments, output_root=output_dir, run_name=run_name,
-            max_messages=max_messages, **overrides,
-        ))
-    except (ValueError, RuntimeError) as exc:
-        error_exit(str(exc))
-    print(f"Recording {manifest['status']}: {manifest['run_dir']}")
-    if manifest["status"] != "complete":
-        raise typer.Exit(code=1)
-
-
-def stream_kalshi_books(
-    ticker: Annotated[Optional[list[str]], typer.Option("--ticker", "-t", help="Instrument to record; repeat for multiple instruments.")] = None,
-    markets: Annotated[Optional[Path], typer.Option(help="Markets Parquet providing instrument IDs.")] = None,
-    output_dir: Annotated[Path, typer.Option(help="Root directory for recording runs.")] = DEFAULT_KALSHI_ORDER_BOOK_STREAM_ROOT,
-    run_name: Annotated[Optional[str], typer.Option(help="New run directory name.")] = None,
-    duration: Annotated[Optional[float], typer.Option(help="Recording duration in seconds; omitted uses record_feed default.", show_default=f"{DEFAULT_RECORDING_DURATION_S:g}")] = None,
-    max_messages: Annotated[Optional[int], typer.Option(help="Stop after this many source messages.")] = None,
-    mode: Annotated[Optional[str], typer.Option(help="topbook or full; omitted uses RecordingOptions.mode.", show_default=DEFAULT_RECORDING_MODE)] = None,
-    depth_check_interval_s: Annotated[Optional[str], typer.Option(help="Seconds between changed-book checks; 'off' disables them; omitted uses RecordingOptions.", show_default=f"{DEFAULT_DEPTH_CHECK_INTERVAL_S:g}")] = None,
-    depth_on_best_price_change: Annotated[Optional[bool], typer.Option(help="Save depth immediately on best bid/ask price changes; omitted uses RecordingOptions.")] = None,
-    raw_messages: Annotated[Optional[bool], typer.Option(help="Also save diagnostic raw_messages.jsonl; omitted uses RecordingOptions (opt-in retention).")] = None,
-    max_reconnects: Annotated[Optional[int], typer.Option(help="Bound on replacement connection attempts.", show_default=str(DEFAULT_RECONNECT_ATTEMPTS))] = None,
-    websocket_max_size_bytes: Annotated[Optional[int], typer.Option(show_default=str(WS_MAX_SIZE_BYTES))] = None,
-    websocket_max_queue_frames: Annotated[Optional[int], typer.Option(show_default=str(WS_MAX_QUEUE_FRAMES))] = None,
-    header_provider: Annotated[Optional[str], typer.Option(help="Read-auth provider MODULE:ATTRIBUTE.")] = None,
-) -> None:
-    """Record live books and public trades into SQLite, then export Parquet."""
-    instruments = list(dict.fromkeys(ticker or []))
-    if markets:
-        instruments = list(dict.fromkeys([*instruments, *_tickers_from_kalshi_markets_parquet(markets)]))
-    if not instruments:
-        error_exit("provide --ticker or --markets")
-    overrides: dict[str, Any] = {
-        name: value for name, value in {
-            "duration_s": duration,
-            "mode": mode,
-            "depth_on_best_price_change": depth_on_best_price_change,
-            "raw_messages": raw_messages,
-            "max_reconnects": max_reconnects,
-            "websocket_max_size_bytes": websocket_max_size_bytes,
-            "websocket_max_queue_frames": websocket_max_queue_frames,
-        }.items() if value is not None
-    }
-    if depth_check_interval_s is not None:
-        overrides["depth_check_interval_s"] = _recording_interval(depth_check_interval_s)
-    try:
-        manifest = asyncio.run(stream_kalshi_order_book_data(
-            instruments, output_root=output_dir, run_name=run_name,
-            max_messages=max_messages, **overrides,
-        auth=_load_read_auth_header_provider(header_provider),
-        ))
-    except (ValueError, RuntimeError) as exc:
-        error_exit(str(exc))
-    print(f"Recording {manifest['status']}: {manifest['run_dir']}")
-    if manifest["status"] != "complete":
-        raise typer.Exit(code=1)
-
-
-def _recording_interval(value: str) -> float | None:
-    if value.strip().lower() in {"off", "none"}:
-        return None
-    try:
-        return float(value)
-    except ValueError as exc:
-        raise typer.BadParameter("use a positive number of seconds or 'off'", param_hint="--depth-check-interval-s") from exc

@@ -4,81 +4,9 @@ pub mod polymarket;
 
 use crate::{Error, Result, Venue, decimal::ScaledDecimal as D};
 use serde_json::{Value, value::RawValue};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::Arc,
-};
+use std::collections::BTreeMap;
 
 pub type Ladder = BTreeMap<D, D>;
-
-/// Subscription evidence available up to this frame in one captured connection.
-#[derive(Default)]
-pub(crate) struct RecordedSubscription {
-    pub instruments: Option<Arc<BTreeSet<String>>>,
-    pub kalshi_basis: Option<bool>,
-    /// Kalshi command id of the order-book subscription; other channels are separate commands.
-    pub book_command: Option<i64>,
-    book_generation: Option<u64>,
-}
-impl RecordedSubscription {
-    pub fn record(&mut self, venue: Venue, generation: u64, command: &Value) -> Result<bool> {
-        let ids = match venue {
-            Venue::Polymarket => command["assets_ids"].as_array(),
-            Venue::Kalshi => {
-                let Some(basis) = kalshi::subscription_basis(command)? else {
-                    return Ok(false);
-                };
-                self.kalshi_basis = Some(basis);
-                self.book_command = command["id"].as_i64();
-                command["params"]["market_tickers"].as_array()
-            }
-        };
-        if let Some(ids) = ids {
-            if self.book_generation != Some(generation) {
-                self.instruments = None;
-                self.book_generation = Some(generation);
-            }
-            let instruments = Arc::make_mut(self.instruments.get_or_insert_with(Arc::default));
-            instruments.extend(ids.iter().filter_map(Value::as_str).map(str::to_owned));
-            return Ok(true);
-        }
-        Ok(venue == Venue::Kalshi)
-    }
-}
-
-/// An error names the command it rejects. A rejected side channel (trade, lifecycle)
-/// leaves books intact; any other error means the book subscription is unreliable.
-pub(crate) fn rejects_books(error: &Value, book_command: Option<i64>) -> bool {
-    error["id"]
-        .as_i64()
-        .zip(book_command)
-        .is_none_or(|(rejected, book)| rejected == book)
-}
-
-pub(crate) fn visit_message_instruments(venue: Venue, value: &Value, mut f: impl FnMut(&str)) {
-    match venue {
-        Venue::Polymarket => {
-            if let Some(id) = value["asset_id"].as_str().filter(|s| !s.is_empty()) {
-                f(id);
-            }
-            if let Some(changes) = value["price_changes"].as_array() {
-                for item in changes {
-                    if let Some(id) = item["asset_id"].as_str().filter(|s| !s.is_empty()) {
-                        f(id);
-                    }
-                }
-            }
-        }
-        Venue::Kalshi => {
-            if let Some(id) = value["msg"]["market_ticker"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-            {
-                f(id);
-            }
-        }
-    }
-}
 
 #[derive(Debug)]
 pub struct WireMessage<'a> {
@@ -112,24 +40,19 @@ pub fn messages(bytes: &[u8]) -> Result<Vec<WireMessage<'_>>> {
     }
 }
 
-/// A text keepalive has no JSON payload; an empty JSON array is a parsed frame.
-pub(crate) fn recorded_messages(bytes: &[u8]) -> Result<Option<Vec<WireMessage<'_>>>> {
+pub(crate) fn live_messages(bytes: &[u8]) -> Result<Vec<WireMessage<'_>>> {
     let trimmed = bytes.trim_ascii();
     if trimmed.is_empty()
         || trimmed.eq_ignore_ascii_case(b"PING")
         || trimmed.eq_ignore_ascii_case(b"PONG")
     {
-        return Ok(None);
+        return Ok(Vec::new());
     }
     let messages = messages(bytes)?;
     if messages.iter().any(|m| !m.value.is_object()) {
         return Err(Error::Invalid("malformed_frame".into()));
     }
-    Ok(Some(messages))
-}
-
-pub(crate) fn live_messages(bytes: &[u8]) -> Result<Vec<WireMessage<'_>>> {
-    Ok(recorded_messages(bytes)?.unwrap_or_default())
+    Ok(messages)
 }
 
 pub(crate) fn text(v: Option<&Value>) -> Option<String> {

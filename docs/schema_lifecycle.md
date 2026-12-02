@@ -37,6 +37,12 @@ That decision did not end or weaken the freeze for any remaining contract.
 | `market_taxonomy_evidence.v1` | `active_experiment` | Retain. It has hash-pinned retained research data, but still needs a tracked producer/reader workflow and artifact-level schema, grain, key, and provenance metadata. |
 | Paper-canary contract family (six schemas) | retired in 0.2 | Removed atomically under the tracked family retirement packet. The remaining `execution_deferred` contracts stay frozen. |
 | Committed book tape (five schemas) | retired | Removed together after the capture and reconstruction code was removed in `907ce11`. See the [family retirement packet](schema_retirements/book_tape_family.md). |
+| Normalized stream recording (`recording.v1`, five table schemas) | retired | Packet 2C2 removed the SQLite writer, Parquet export, manifest validation, and registry entries together. Use raw WebSocket capture and `RawCaptureReplay` for new book observations. |
+
+Existing recording artifacts stay in their original format. To inspect or export
+an old recording with the original code, use core revision `ad33299` and a
+stopped recording. Raw capture frames, sidecars and historical topbook/depth
+schema versions retain their existing formats.
 
 The pre-split evidence baseline (`historical_evidence_as_of` in the catalog)
 found no snapshot-v2, `market_match.v1`, `event.v1`, `market.v1`, or

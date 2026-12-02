@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import math
 import os
@@ -58,45 +57,8 @@ def read_results(root: Path) -> list[Result]:
     return results
 
 
-def _dataset(source_root: Path, data: Path | None) -> dict[str, Any]:
-    fixture_root = source_root / "tests/fixtures/raw_capture"
-    paths = []
-    if data:
-        chunks = [data] if data.is_file() else sorted(data.glob("chunk_*.jsonl.gz"))
-        if not chunks:
-            raise ValueError("expected a sealed capture chunk or session directory")
-        for chunk in chunks:
-            paths.extend(
-                [
-                    (chunk, "external"),
-                    (chunk.with_name(chunk.name + ".manifest.json"), "external"),
-                ]
-            )
-    else:
-        paths = [
-            (fixture_root / f"{venue}_00.jsonl.gz", "fixture")
-            for venue in ("polymarket", "kalshi")
-        ]
-    files = []
-    for path, role in paths:
-        digest = hashlib.sha256()
-        with path.open("rb") as handle:
-            for block in iter(lambda: handle.read(1 << 20), b""):
-                digest.update(block)
-        files.append(
-            {
-                "name": path.name,
-                "role": role,
-                "sha256": digest.hexdigest(),
-                "bytes": path.stat().st_size,
-            }
-        )
-    return {"kind": "external" if data else "fixture", "files": files}
-
-
 def run_criterion(
     source_root: Path,
-    data: Path | None,
     case_filter: str,
     sample_size: int,
     warmup_seconds: float,
@@ -112,12 +74,8 @@ def run_criterion(
             "Criterion needs at least 10 samples and positive finite timing budgets"
         )
     started = utc_now()
-    dataset = _dataset(root, data)
     with tempfile.TemporaryDirectory(prefix="pmkt-criterion-") as temp:
         env = {**os.environ, "CRITERION_HOME": temp}
-        env.pop("PMKT_BENCH_DATA_DIR", None)
-        if data:
-            env["PMKT_BENCH_DATA_DIR"] = str(data.resolve())
         cmd = [
             "cargo",
             "bench",
@@ -144,7 +102,7 @@ def run_criterion(
         repo="pmkt-core",
         distribution="pmkt",
         package_file=root / "src/pmkt/__init__.py",
-        dataset=dataset,
+        dataset={"kind": "synthetic", "files": []},
         options={
             "sample_size": sample_size,
             "warmup_seconds": warmup_seconds,

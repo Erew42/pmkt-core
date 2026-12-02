@@ -42,7 +42,6 @@ _LAZY_MODULES: dict[str, str] = {
     "clob": "pmkt.exchanges.polymarket.clob",
     "data_api": "pmkt.exchanges.polymarket.data_api",
     "gamma": "pmkt.exchanges.polymarket.gamma",
-    "order_book_stream": "pmkt.exchanges.polymarket.order_book_stream",
     "ws": "pmkt.exchanges.polymarket.ws",
 }
 
@@ -78,10 +77,6 @@ _LAZY_ATTRS: dict[str, tuple[str, str]] = {
         "AsyncMarketWebSocketClient",
     ),
     "AsyncWebSocketClient": ("pmkt.exchanges.polymarket.ws", "AsyncWebSocketClient"),
-    "DEFAULT_ORDER_BOOK_STREAM_ROOT": (
-        "pmkt.exchanges.polymarket.order_book_stream",
-        "DEFAULT_ORDER_BOOK_STREAM_ROOT",
-    ),
     "MarketBookState": ("pmkt.exchanges.polymarket.ws", "MarketBookState"),
     "MarketStreamSnapshot": ("pmkt.exchanges.polymarket.ws", "MarketStreamSnapshot"),
     "PolymarketFilter": ("pmkt.records", "PolymarketFilter"),
@@ -109,10 +104,6 @@ _LAZY_ATTRS: dict[str, tuple[str, str]] = {
     "market_subscription_payload": (
         "pmkt.exchanges.polymarket.ws",
         "market_subscription_payload",
-    ),
-    "stream_order_book_data": (
-        "pmkt.exchanges.polymarket.order_book_stream",
-        "stream_order_book_data",
     ),
 }
 

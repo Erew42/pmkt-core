@@ -18,10 +18,11 @@ from typing import Any
 
 from pmkt import _native
 from pmkt.exchanges._ws_book import decode_decimal_json, encode_message
+from pmkt.streaming.raw_reader import inspect_session
 from .datasets import Capture, open_dataset
 from .runner import Case
 
-# Bound Python object preparation independently of full native capture workloads.
+# Bound Python object preparation independently of full capture inspection.
 WIRE_SAMPLE_FRAMES = 1024
 PARQUET_BATCH_ROWS = 65536
 
@@ -180,8 +181,8 @@ def _seed_kalshi_books(
 def _materialize(table: Any, pandas: bool) -> object:
     import pyarrow as pa
 
-    # A native C stream is one-shot. Re-export the same already reconstructed
-    # buffers via a fresh capsule per call, to isolate the consumer cost.
+    # Re-export the same Parquet-backed buffers via a fresh capsule per call
+    # to isolate the consumer cost.
     capsule = table.__arrow_c_stream__()
     reader = pa.RecordBatchReader._import_from_c_capsule(capsule)
     result = reader.read_all()
@@ -302,12 +303,6 @@ def _catalog_case(path: Path, root: Path, name: str, stack: ExitStack) -> Case:
     return Case(name, partial(catalog.query, query))
 
 
-def _merge_case(name: str, copies: tuple[Capture, ...]) -> Case:
-    sessions = [(str(i), "bench", c.session) for i, c in enumerate(copies)]
-    fn = partial(_native.merge_raw_captures, copies[0].venue, sessions)
-    return Case(name, fn, sum(c.frames for c in copies), "frames")
-
-
 @contextmanager
 def workloads(
     data_dir: Path | None, seed: int, selected: Callable[[str], bool]
@@ -326,34 +321,14 @@ def workloads(
                 if totals[capture.venue] == 1
                 else f"{capture.venue}.{seen[capture.venue]}"
             )
-            for operation, function in (
-                ("inspect", _native.inspect_raw_capture),
-                ("reconstruct", _native.reconstruct_raw_capture),
-            ):
-                case = f"native.{operation}.{name}"
-                if selected(case):
-                    cases.append(
-                        Case(
-                            case,
-                            partial(function, capture.session),
-                            capture.frames,
-                            "frames",
-                        )
+            case = f"python.inspect_capture.{name}"
+            if selected(case):
+                cases.append(
+                    Case(
+                        case, partial(inspect_session, capture.session), capture.frames, "frames"
                     )
-            replicate = f"native.merge_replicated.{name}"
-            if selected(replicate):
-                cases.append(_merge_case(replicate, (capture, capture)))
+                )
             cases.extend(_book_updates(capture, name, selected))
-            if _wants_table(name, selected):
-                import pyarrow as pa
-
-                tables = _native.reconstruct_raw_capture(capture.session)
-                table = pa.table(tables["topbook"])
-                cases.extend(_materialization_cases(name, table, selected))
-        for i, group in enumerate(dataset.merge_groups, 1):
-            name = f"native.merge_copies.{group[0].venue}.{i}"
-            if selected(name):
-                cases.append(_merge_case(name, group))
         for i, path in enumerate(dataset.parquet, 1):
             cases.extend(_parquet_cases(path, f"parquet.{i}", selected, stack))
         if data_dir is None and selected("research.duckdb.fixture"):

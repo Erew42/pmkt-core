@@ -26,8 +26,6 @@ PUBLIC_COMMANDS = {
     "record-raw-ws",
     "resolve-market-resolutions",
     "schema",
-    "stream-books",
-    "stream-kalshi-books",
 }
 
 PRIVATE_COMMANDS = {
@@ -50,7 +48,7 @@ def test_public_cli_registers_only_core_command_families() -> None:
     registered = {command.name for command in app.registered_commands}
     registered.update(group.name for group in app.registered_groups)
 
-    assert PUBLIC_COMMANDS <= registered
+    assert PUBLIC_COMMANDS == registered
     assert PRIVATE_COMMANDS.isdisjoint(registered)
 
 

@@ -226,8 +226,10 @@ def validate_run_manifest(
         )
 
     if "recording_format" in payload:
-        from pmkt.streaming.recording_store import validate_recording_manifest
-        return ManifestValidationReport(str(manifest_path), errors=validate_recording_manifest(manifest_path))
+        return ManifestValidationReport(
+            str(manifest_path),
+            errors=("retired manifest declares recording_format",),
+        )
 
     if payload.get("schema_version") == RUN_MANIFEST_SCHEMA_VERSION:
         from pmkt.data.validation import validate_frame

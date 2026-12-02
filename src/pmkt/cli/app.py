@@ -19,8 +19,6 @@ from pmkt.cli.streaming import (
     collect_books,
     collect_kalshi_books,
     record_raw_ws,
-    stream_books,
-    stream_kalshi_books,
 )
 
 
@@ -36,8 +34,6 @@ app.command("ingest-kalshi-historical-markets")(ingest_kalshi_historical_markets
 app.command("query")(query_cmd)
 app.command("collect-books")(collect_books)
 app.command("collect-kalshi-books")(collect_kalshi_books)
-app.command("stream-books")(stream_books)
-app.command("stream-kalshi-books")(stream_kalshi_books)
 app.command("record-raw-ws")(record_raw_ws)
 app.command("inspect-raw-capture")(inspect_raw_capture)
 app.command("compute-features")(compute_features_cmd)

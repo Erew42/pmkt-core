@@ -1,11 +1,10 @@
 # Public raw WebSocket capture
 
 `pmkt record-raw-ws` and `pmkt.streaming.capture_raw_ws` preserve public
-Polymarket or Kalshi WebSocket messages for later offline reconstruction and
-merging of independent collectors. One process owns one connection and its
-reconnects, for one fixed market list. This format is separate from the sampled,
-normalized [recording.v1](stream_recording_contract.md) format. It produces no
-canonical quotes and makes no wire-level losslessness claim.
+Polymarket or Kalshi WebSocket messages for later replay. One process owns one
+connection and its reconnects, for one fixed market list. The session contains
+the wire messages and collector observations. `RawCaptureReplay` uses those
+messages to rebuild book state.
 
 The frame and chunk format preserves the standalone recorder at revision
 `d38d566`: schema names, envelope field order and serialization, compressed bytes,
@@ -237,7 +236,6 @@ describe collector observation and the hashes cover the stored evidence.
 same Python verifier and report counts, generations, recorded gaps and
 incomplete files. The CLI exits `0` for clean verification, `1` for invalid or
 empty evidence, and `3` for verified evidence with gaps or incomplete files.
-To merge the recordings of several collectors, see [copy_merge.md](copy_merge.md).
 
 ## Managed-feed capture and book replay
 
@@ -410,7 +408,7 @@ These versioned JSON artifact schemas are not tabular registry schemas.
 `data.registry` and `schema_lifecycle.json` cover registered table versions, so
 no table registration, column migration or lifecycle catalog entry is added.
 This document owns the exact artifact contract; the data dictionary and glossary
-link here to distinguish it from normalized recording. Changes to retained
+link here for the raw artifact contract. Changes to retained
 field names, ordering or semantics require a deliberate compatibility decision.
 
 Deployment, upload/archive verification, market-list construction and credential

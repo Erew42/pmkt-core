@@ -190,7 +190,7 @@ sections below or in the registry descriptions.
 | `instrument.v1` | `instrument` | Tradable outcome instrument metadata. |
 | `kalshi_market_snapshot.v1` | `kalshi_market_snapshot` | Legacy Kalshi market snapshot export used by matchers and candidate discovery. |
 | `kalshi_market_snapshot.v2` | `kalshi_market_snapshot_v2` | Trimmed Kalshi market snapshot export without legacy settlement metadata. |
-| `maker_quote_plan.v1` | `maker_quote_plan` | Offline maker quote plan with post-only guardrails and fill-conditional hedge EV. |
+| `maker_quote_plan.v1` | `maker_quote_plan` | Offline maker quote plan with post-only guardrails and fill-conditional hedge EV. `tick_size` is the quote price increment in dollars. |
 | `market.v1` | `market` | Venue market or contract metadata. |
 | `market_match.v1` | `market_match_v1` | Legacy cross-platform market/instrument equivalence record. |
 | `market_match.v2` | `market_match` | Cross-platform market/instrument equivalence record. |
@@ -207,11 +207,6 @@ sections below or in the registry descriptions.
 | `passive_markout.v1` | `passive_markout` | Post-fill passive replay markout row for local analysis. |
 | `polymarket_market_snapshot.v1` | `polymarket_market_snapshot` | Legacy Polymarket Gamma market snapshot export used by matchers and stream selectors. |
 | `polymarket_market_snapshot.v2` | `polymarket_market_snapshot_v2` | Trimmed Polymarket Gamma market snapshot export without legacy resolution metadata. |
-| `recording_book_levels.v1` | `recording_book_levels` | `recording.v1` price level of one saved book snapshot. |
-| `recording_book_snapshots.v1` | `recording_book_snapshots` | `recording.v1` saved full-book snapshot header. |
-| `recording_events.v1` | `recording_events` | `recording.v1` connection, integrity, and market-lifecycle event. |
-| `recording_topbook.v1` | `recording_topbook` | `recording.v1` changed top-of-book observation. |
-| `recording_trades.v1` | `recording_trades` | `recording.v1` public trade report. |
 | `run_manifest.v1` | `run_manifest` | Auditable run metadata. |
 | `signal.v1` | `signal` | Price-aware cross-venue signal state before order intent. |
 | `soak_run_plan.v1` | `soak_run_plan` | Read-only long-duration soak evidence plan; does not start runtime processes. |
@@ -1003,9 +998,7 @@ initialize a book. Kalshi retains its control-frame keepalive.
 
 The retired profile collectors appended `reconnect_diagnostics.jsonl` before
 each replacement attempt and projected the records into an optional manifest
-`reconnect_diagnostics` list, which older manifests may carry. No current writer
-produces this sidecar; `recording.v1` records disconnects and reconnect attempts
-as `events` rows.
+`reconnect_diagnostics` list, which older manifests may carry. This sidecar is historical evidence.
 
 ## Feed health schema: `feed_health.v1`
 
@@ -1076,7 +1069,7 @@ is absent, incomplete, or malformed.
 
 ## Storage profiles and committed capture authority
 
-The historical storage-profile format preceded `recording.v1`.
+The storage-profile format is historical.
 
 Profile stream runs use `extra.dataset_artifacts` as the physical source of
 truth. Each role entry names its exact relative path, dataset identity, schema
@@ -1115,7 +1108,7 @@ final manifest, and then marked `run_state.v1` finalized. Crash recovery
 promoted journaled groups only.
 
 `stream_lifecycle.v1` records market-lifecycle evidence independently of book
-validity.
+validity. `quality_flags_json` stores the event quality flags as a JSON string.
 
 Two crash guarantees are distinguished, with separate evidence.
 
@@ -1600,141 +1593,3 @@ Near-term code can keep accepting legacy/ad hoc columns for compatibility. New
 persisted research datasets should prefer these schemas. Matching and arbitrage
 outputs should gradually add stable ids that link back to `market.v1`,
 `instrument.v1`, `topbook.v1`, and `market_match.v2` records.
-
-
-## Stream recording format
-
-`recording.v1` replaces the live storage-profile writer. Historical topbook and
-depth versions retain their meanings.
-Prices are dollars per contract (0 through 1); quantities are contracts. All
-UTC times use ISO-8601 with a timezone. `observed_at_utc` is emission/sample time,
-`received_at_utc` is recorder receipt time and `venue_time_utc` is nullable source
-time. `received_monotonic_ns` is a process-local observation coordinate, not a
-portable exchange clock. JSON fields are UTF-8 strings. Record sequence is unique
-within a run; level rows reference the header's snapshot ID. Kalshi books use
-`TICKER:YES`: YES bids and YES asks with `use_yes_price=True`; the NO book can be
-derived by complementing and swapping sides. Polymarket uses native token IDs.
-See [recording behavior](stream_recording_contract.md).
-
-### `recording_topbook.v1`
-
-Primary key: `run_id`, `record_sequence`.
-
-| Column | Type | Nullable |
-|---|---|---|
-| `schema_version` | `string` | no |
-| `run_id` | `string` | no |
-| `record_sequence` | `int64` | no |
-| `venue` | `string` | no |
-| `instrument_id` | `string` | yes |
-| `venue_market_id` | `string` | yes |
-| `connection_generation` | `int64` | no |
-| `source_sequence` | `int64` | yes |
-| `received_at_utc` | `string` | yes |
-| `received_monotonic_ns` | `int64` | yes |
-| `venue_time_utc` | `string` | yes |
-| `observed_at_utc` | `string` | no |
-| `initialized` | `bool` | no |
-| `integrity_valid` | `bool` | no |
-| `quote_valid` | `bool` | no |
-| `tick_size` | `float64` | yes |
-| `minimum_order_size` | `float64` | yes |
-| `quality_flags_json` | `string` | no |
-| `bid_price` | `float64` | yes |
-| `bid_quantity` | `float64` | yes |
-| `ask_price` | `float64` | yes |
-| `ask_quantity` | `float64` | yes |
-
-### `recording_book_snapshots.v1`
-
-Primary key: `run_id`, `snapshot_id`.
-
-| Column | Type | Nullable |
-|---|---|---|
-| `schema_version` | `string` | no |
-| `run_id` | `string` | no |
-| `record_sequence` | `int64` | no |
-| `venue` | `string` | no |
-| `instrument_id` | `string` | yes |
-| `venue_market_id` | `string` | yes |
-| `connection_generation` | `int64` | no |
-| `source_sequence` | `int64` | yes |
-| `received_at_utc` | `string` | yes |
-| `received_monotonic_ns` | `int64` | yes |
-| `venue_time_utc` | `string` | yes |
-| `observed_at_utc` | `string` | no |
-| `initialized` | `bool` | no |
-| `integrity_valid` | `bool` | no |
-| `quote_valid` | `bool` | no |
-| `tick_size` | `float64` | yes |
-| `minimum_order_size` | `float64` | yes |
-| `quality_flags_json` | `string` | no |
-| `snapshot_id` | `int64` | no |
-| `causes_json` | `string` | no |
-| `bid_level_count` | `int64` | no |
-| `ask_level_count` | `int64` | no |
-
-### `recording_book_levels.v1`
-
-Primary key: `run_id`, `snapshot_id`, `side`, `price`.
-
-| Column | Type | Nullable |
-|---|---|---|
-| `schema_version` | `string` | no |
-| `run_id` | `string` | no |
-| `snapshot_id` | `int64` | no |
-| `side` | `string` | no |
-| `price` | `float64` | no |
-| `quantity` | `float64` | no |
-
-### `recording_trades.v1`
-
-Primary key: `run_id`, `record_sequence`.
-
-| Column | Type | Nullable |
-|---|---|---|
-| `schema_version` | `string` | no |
-| `run_id` | `string` | no |
-| `record_sequence` | `int64` | no |
-| `venue` | `string` | no |
-| `instrument_id` | `string` | yes |
-| `venue_market_id` | `string` | yes |
-| `connection_generation` | `int64` | no |
-| `source_sequence` | `int64` | yes |
-| `received_at_utc` | `string` | yes |
-| `received_monotonic_ns` | `int64` | yes |
-| `venue_time_utc` | `string` | yes |
-| `observed_at_utc` | `string` | no |
-| `venue_trade_id` | `string` | yes |
-| `price` | `float64` | no |
-| `quantity` | `float64` | yes |
-| `reported_side` | `string` | yes |
-
-### `recording_events.v1`
-
-Primary key: `run_id`, `record_sequence`.
-
-| Column | Type | Nullable |
-|---|---|---|
-| `schema_version` | `string` | no |
-| `run_id` | `string` | no |
-| `record_sequence` | `int64` | no |
-| `venue` | `string` | no |
-| `instrument_id` | `string` | yes |
-| `venue_market_id` | `string` | yes |
-| `connection_generation` | `int64` | no |
-| `source_sequence` | `int64` | yes |
-| `received_at_utc` | `string` | yes |
-| `received_monotonic_ns` | `int64` | yes |
-| `venue_time_utc` | `string` | yes |
-| `observed_at_utc` | `string` | no |
-| `kind` | `string` | no |
-| `details_json` | `string` | no |
-
-`book_levels` has a foreign key `(run_id, snapshot_id)` into `book_snapshots`.
-Header side counts must exactly match levels; empty books have headers and zero
-levels. `trades.venue_trade_id` is null for Polymarket observations and is Kalshi's
-native ID when present, unique within a run. A missing quantity or venue time is
-unknown. `reported_side` retains venue semantics. Raw payloads are optional JSONL
-only; these tables do not embed raw messages. `events.details_json` holds bounded
-lifecycle/connection facts and liveness summaries, not a copy of every message.

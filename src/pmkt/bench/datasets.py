@@ -13,9 +13,9 @@ import shutil
 from tempfile import TemporaryDirectory
 from typing import Any, Literal
 
-from pmkt import _native
 from pmkt.data.market_catalog.fs import sha256_file
 from pmkt.data.market_catalog.types import HISTORY_MANIFEST_SCHEMA
+from pmkt.streaming.raw_reader import inspect_session
 
 Venue = Literal["kalshi", "polymarket"]
 
@@ -43,7 +43,6 @@ class Dataset:
     captures: tuple[Capture, ...]
     parquet: tuple[Path, ...]
     catalogs: tuple[Path, ...]
-    merge_groups: tuple[tuple[Capture, ...], ...]
     provenance: dict[str, Any]
 
 
@@ -97,7 +96,7 @@ def _paths(root: Path, entries: Any) -> list[Path]:
     return result
 
 
-def _inputs(root: Path) -> tuple[list[Path], list[Path], list[Path], list[list[Path]]]:
+def _inputs(root: Path) -> tuple[list[Path], list[Path], list[Path]]:
     manifest = root / "bench-manifest.json"
     if manifest.is_file():
         obj = json.loads(manifest.read_text(encoding="utf-8"))
@@ -105,17 +104,12 @@ def _inputs(root: Path) -> tuple[list[Path], list[Path], list[Path], list[list[P
             "captures",
             "parquet",
             "catalogs",
-            "merge_groups",
         }:
             raise ValueError("invalid bench-manifest.json fields")
-        groups = obj.get("merge_groups", [])
-        if not isinstance(groups, list):
-            raise ValueError("merge_groups must be an array of capture groups")
         return (
             _paths(root, obj.get("captures", [])),
             _paths(root, obj.get("parquet", [])),
             _paths(root, obj.get("catalogs", [])),
-            [_paths(root, group) for group in groups],
         )
     # A sealed session's chunks form one input, including its hash chain.
     captures = set()
@@ -130,7 +124,6 @@ def _inputs(root: Path) -> tuple[list[Path], list[Path], list[Path], list[list[P
             if json.loads(p.read_text(encoding="utf-8")).get("schema_version")
             == HISTORY_MANIFEST_SCHEMA
         ),
-        [],
     )
 
 
@@ -161,12 +154,11 @@ def open_dataset(data_dir: Path | None = None) -> Iterator[Dataset]:
         capture_paths = [root / f"{v}_00.jsonl.gz" for v in ("polymarket", "kalshi")]
         parquet: list[Path] = []
         catalogs: list[Path] = []
-        groups: list[list[Path]] = []
     else:
         root = Path(data_dir).resolve()
         if not root.is_dir():
             raise ValueError(f"benchmark data directory does not exist: {root}")
-        capture_paths, parquet, catalogs, groups = _inputs(root)
+        capture_paths, parquet, catalogs = _inputs(root)
     if not (capture_paths or parquet or catalogs):
         raise ValueError(f"no raw captures or Parquet files under {root}")
 
@@ -181,7 +173,7 @@ def open_dataset(data_dir: Path | None = None) -> Iterator[Dataset]:
         }
 
     with TemporaryDirectory(prefix="pmkt-bench-capture-") as directory:
-        captures: dict[Path, Capture] = {}
+        captures: list[Capture] = []
         summaries = []
         for index, path in enumerate(capture_paths):
             if path.is_dir():
@@ -202,12 +194,12 @@ def open_dataset(data_dir: Path | None = None) -> Iterator[Dataset]:
                     _stage_sample(path, session)
             else:
                 raise ValueError(f"unsupported capture: {path}")
-            info = _native.inspect_raw_capture(session)
+            info = inspect_session(session)
             venue = info["venue"]
             if venue is None or not info["frame_count"] or info["incomplete_files"]:
                 raise ValueError(f"empty or unsealed capture: {path}")
             label = path.relative_to(root).as_posix()
-            captures[path] = Capture(venue, session, info["frame_count"], label)
+            captures.append(Capture(venue, session, info["frame_count"], label))
             summaries.append(
                 {
                     "path": label,
@@ -217,9 +209,7 @@ def open_dataset(data_dir: Path | None = None) -> Iterator[Dataset]:
                     "first_utc": info["first_received_utc"],
                     "last_utc": info["last_received_utc"],
                     "frame_types": info["frame_type_counts"],
-                    "missing_frames": sum(
-                        g["missing_frame_count"] for g in info["chunk_gaps"]
-                    ),
+                    "missing_frames": info["missing_recorded_frame_count"],
                 }
             )
         for path in parquet:
@@ -228,14 +218,6 @@ def open_dataset(data_dir: Path | None = None) -> Iterator[Dataset]:
             record(path)
         for path in catalogs:
             record(path)
-        merge_groups = []
-        for group in groups:
-            if len(group) < 2 or any(path not in captures for path in group):
-                raise ValueError("merge_groups require at least two selected captures")
-            copies = tuple(captures[path] for path in group)
-            if len({copy.venue for copy in copies}) != 1:
-                raise ValueError("merge_groups must share a venue")
-            merge_groups.append(copies)
         provenance = seal_provenance(
             {
                 "kind": kind,
@@ -243,13 +225,11 @@ def open_dataset(data_dir: Path | None = None) -> Iterator[Dataset]:
                 "captures": summaries,
                 "parquet": [p.relative_to(root).as_posix() for p in parquet],
                 "catalogs": [p.relative_to(root).as_posix() for p in catalogs],
-                "merge_groups": [[c.label for c in group] for group in merge_groups],
             }
         )
         yield Dataset(
-            tuple(captures.values()),
+            tuple(captures),
             tuple(parquet),
             tuple(catalogs),
-            tuple(merge_groups),
             provenance,
         )

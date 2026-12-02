@@ -1,4 +1,4 @@
-"""Verbatim public WebSocket capture, separate from normalized ``recording.v1``.
+"""Verbatim public WebSocket capture.
 
 One process records one connection and its reconnects into a fresh session.
 Capture requires POSIX signal and directory-fsync support; importing is portable.

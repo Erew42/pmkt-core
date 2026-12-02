@@ -48,7 +48,7 @@ def test_lifecycle_catalog_covers_registry_exactly_once() -> None:
     entries = validate_lifecycle_catalog(catalog, registered)
 
     assert set(entries) == set(registered)
-    assert len(entries) == len(registered) == 54
+    assert len(entries) == len(registered) == 49
     assert entries["market_match.v2"]["status"] == "active_core"
     assert entries["market_match.v1"]["status"] == "compatibility_legacy"
     assert entries["instrument.v1"]["status"] == "provisional_unintegrated"
@@ -273,7 +273,7 @@ def test_schema_inventory_distinguishes_empty_versioned_parquet(tmp_path: Path) 
 def test_schema_inventory_matches_complete_schema_tokens_only(tmp_path: Path) -> None:
     source = _write(
         tmp_path / "src" / "producer.py",
-        'SCHEMA = "recording_topbook.v1"\n',
+        'SCHEMA = "depth.v1"\nEXPERIMENT = "experimental_topbook.v1"\n',
     )
 
     report = inventory_schema_usage(
@@ -284,7 +284,7 @@ def test_schema_inventory_matches_complete_schema_tokens_only(tmp_path: Path) ->
     )
 
     expected = [source.relative_to(tmp_path).as_posix()]
-    assert report["schemas"]["recording_topbook.v1"]["text_references"] == {
+    assert report["schemas"]["depth.v1"]["text_references"] == {
         "source": expected
     }
     assert report["schemas"]["topbook.v1"]["text_references"] == {}

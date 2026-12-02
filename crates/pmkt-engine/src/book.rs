@@ -499,18 +499,6 @@ impl VenueBooks {
     pub fn mode(&self) -> BookMode {
         self.mode
     }
-    pub(crate) fn set_kalshi_price_mode(&mut self, use_yes_price: bool) {
-        if let BookMode::Kalshi { policy, .. } = self.mode {
-            let mode = BookMode::Kalshi {
-                policy,
-                use_yes_price,
-            };
-            if mode != self.mode {
-                self.mode = mode;
-                self.new_generation();
-            }
-        }
-    }
     pub(crate) fn follows(&self, sid: i64, seq: i64) -> bool {
         self.sequences.follows(sid, seq)
     }
@@ -520,9 +508,6 @@ impl VenueBooks {
     pub fn resolved(&self, id: &str) -> bool {
         self.resolved.contains(id)
     }
-    pub(crate) fn remember_resolution(&mut self, id: &str) {
-        self.resolved.insert(id.to_owned());
-    }
     pub fn reset_book(&mut self, id: &str) {
         if let Some(book) = self.books.get_mut(id) {
             *book = Book::new(self.mode, id);
@@ -531,19 +516,6 @@ impl VenueBooks {
     }
     pub fn reset(&mut self) {
         self.clear_connection(true);
-    }
-    /// Reset one instrument as `reset` does all of them, for a receipt gap that
-    /// concerns only its subscription.
-    pub(crate) fn restart(&mut self, id: &str) {
-        if let Some(book) = self.books.get_mut(id) {
-            *book = reconnected(
-                self.mode,
-                book,
-                self.conflicts.contains(id),
-                self.resolved.contains(id),
-            );
-        }
-        self.complementary.forget(id);
     }
     /// After publishing the current observation, ask whether the recorder needs
     /// fresh baselines. Check complementary.due before applying later messages.

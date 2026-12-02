@@ -1,13 +1,10 @@
-//! Lossless public WebSocket books and verified, offline raw-capture reconstruction.
+//! Public WebSocket book state and shard health.
 use serde::Deserialize;
 
 pub mod book;
-pub mod capture;
 pub mod decimal;
-pub mod emit;
 pub mod feed;
 pub mod health;
-pub mod merge;
 pub mod wire;
 
 pub use book::{Book, BookMode, VenueBooks};
@@ -35,11 +32,7 @@ pub enum Error {
     #[error("{0}")]
     Invalid(String),
     #[error(transparent)]
-    Io(#[from] std::io::Error),
-    #[error(transparent)]
     Json(#[from] serde_json::Error),
-    #[error(transparent)]
-    Arrow(#[from] arrow_schema::ArrowError),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

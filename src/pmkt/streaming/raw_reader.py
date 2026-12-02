@@ -20,10 +20,7 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
-
-if TYPE_CHECKING:
-    import pyarrow as pa
+from typing import Any
 
 
 class RawCaptureError(ValueError):
@@ -411,21 +408,6 @@ def _read_session_chunks(
             )
         yield from _read_chunk(chunk, verify=verify)
         previous, previous_index = chunk, index
-
-
-def reconstruct_raw_capture(
-    session: str | Path, *, version: Literal[1, 2] = 2, target_rows: int = 8192,
-) -> tuple[pa.Table, pa.Table]:
-    """Return verified topbook and depth tables in raw session order.
-
-    The raw envelope records receipt but cannot establish live quote age.
-    Both tables retain their registered schema even for an empty session.
-    """
-    import pyarrow as pa
-    from pmkt import _native
-
-    result = _native.reconstruct_raw_capture(session, version=version, target_rows=target_rows)
-    return pa.table(result["topbook"]), pa.table(result["depth"])
 
 
 def inspect_session(session: str | Path) -> dict[str, Any]:

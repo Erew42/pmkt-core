@@ -9,7 +9,6 @@ from typing import Any
 
 import pytest
 
-from pmkt import _native
 from pmkt.exchanges.polymarket.ws import (
     AsyncMarketWebSocketClient,
     MarketBookState,
@@ -21,68 +20,6 @@ from pmkt.exchanges.polymarket.ws import (
     market_operation_payload,
     market_subscription_payload,
 )
-
-
-@pytest.mark.parametrize(
-    "failure", ["time", "traffic", "hash", "cross", "uninitialized"]
-)
-def test_complementary_recovery_has_strict_bounds(failure):
-    books = _native.RecordingBooks("polymarket", ["A", "untouched"])
-    if failure != "uninitialized":
-        books.apply(json.dumps({
-            "event_type": "book", "asset_id": "A", "market": "m",
-            "bids": [["0.17", "10"]], "asks": [["0.18", "10"], ["0.19", "10"]],
-        }), 1)
-    change = {
-        "asset_id": "A", "side": "BUY",
-        "price": "0.20" if failure == "cross" else "0.18",
-        "size": "20", "best_bid": "0.18", "best_ask": "0.19", "hash": "paired",
-    }
-    message = {
-        "event_type": "price_change",
-        "timestamp": "1789240000000",
-        "price_changes": [change],
-    }
-    assert [view["instrument"] for view in books.apply(json.dumps(message), 2)] == ["A"]
-    if failure in {"cross", "uninitialized"}:
-        assert books.next_deadline_ns() is None
-        assert books.recovery_due(2, 0) == (failure == "cross")
-        return
-    # A slow synchronous commit before the first decision consumes no grace.
-    now = 12_000_000_000
-    assert not books.recovery_due(2, now)
-    assert books.next_deadline_ns() == now + 250_000_000
-    if failure == "hash":
-        change["hash"] = "different"
-        books.apply(json.dumps(message), 3)
-        assert books.recovery_due(3, now + 1)
-    elif failure == "time":
-        assert books.complementary_due(3, now + 250_000_000)
-    else:
-        for sequence in range(3, 18):
-            assert books.apply('{"event_type":"trade"}', sequence) == []
-            assert not books.recovery_due(sequence, now + 1)
-        assert books.complementary_due(18, now + 1)
-
-
-@pytest.mark.parametrize("event_key", ["event_type", "type"])
-def test_complementary_recovery_tracks_touched_books(event_key):
-    books = _native.RecordingBooks("polymarket", ["A", "untouched"])
-    books.apply(json.dumps({
-        "event_type": "book", "asset_id": "A",
-        "bids": [["0.17", "10"]], "asks": [["0.18", "10"], ["0.19", "10"]],
-    }), 1)
-    updates = books.apply(json.dumps({
-        event_key: "price_change", "timestamp": "1789240000000",
-        "price_changes": [{
-            "asset_id": "A", "side": "BUY", "price": "0.18", "size": "20",
-            "best_bid": "0.18", "best_ask": "0.19", "hash": "paired",
-        }],
-    }), 2)
-    assert [update["instrument"] for update in updates] == ["A"]
-    assert not books.recovery_due(2, 0)
-    assert books.next_deadline_ns() == 250_000_000
-    assert books.apply('{"event_type":"last_trade_price"}', 3) == []
 
 
 class FakeWebSocket:

@@ -1,16 +1,8 @@
 //! One Criterion element is one input frame. Fixture preparation is outside the timer.
 use criterion::{BatchSize, BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
-use pmkt_engine::{
-    BookMode, ShardFeed, Venue, VenueBooks,
-    emit::{QuoteBatchBuilder, Receive, Version},
-    feed::FeedTimeouts,
-    wire,
-};
+use pmkt_engine::{BookMode, ShardFeed, Venue, VenueBooks, feed::FeedTimeouts, wire};
 use serde_json::{Value, json};
 use std::hint::black_box;
-
-#[path = "inputs/capture.rs"]
-mod capture;
 
 fn snapshot(venue: Venue, levels: u32, instrument: &str) -> Value {
     let ladder = |first: u32, step: i32| -> Vec<_> {
@@ -50,18 +42,9 @@ fn encode(v: &Value) -> Vec<u8> {
     serde_json::to_vec(v).unwrap()
 }
 
-fn decode_update_emit(c: &mut Criterion) {
-    let mut group = c.benchmark_group("decode_update_emit");
+fn decode_update(c: &mut Criterion) {
+    let mut group = c.benchmark_group("decode_update");
     group.throughput(Throughput::Elements(1));
-    let receive = Receive {
-        run_id: Some("bench"),
-        source: Some("ws"),
-        utc: "2024-03-09T16:00:00.001000+00:00",
-        monotonic_ns: Some(1_000_000),
-        local_sequence: Some(2),
-        raw_event_ref: Some("bench/1/2"),
-        quote_age_ms: Some(0),
-    };
     for mode in [BookMode::Polymarket, BookMode::kalshi()] {
         let venue = mode.venue();
         for levels in [1, 50, 200] {
@@ -104,15 +87,9 @@ fn decode_update_emit(c: &mut Criterion) {
                             books
                         },
                         |books| {
-                            let mut batch = QuoteBatchBuilder::new(Version::V2);
                             for message in wire::messages(black_box(&payload)).unwrap() {
-                                for update in books.apply(&message.value, 2).unwrap() {
-                                    batch
-                                        .push(books.get(&update.instrument).unwrap(), receive, true)
-                                        .unwrap();
-                                }
+                                black_box(books.apply(&message.value, 2).unwrap());
                             }
-                            black_box(batch.finish().unwrap())
                         },
                         BatchSize::LargeInput,
                     )
@@ -219,5 +196,5 @@ fn shard_feed(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, decode_update_emit, shard_feed, capture::benchmark);
+criterion_group!(benches, decode_update, shard_feed);
 criterion_main!(benches);

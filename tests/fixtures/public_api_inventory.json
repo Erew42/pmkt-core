@@ -298,7 +298,6 @@
         "AsyncWebSocketClient",
         "DEFAULT_DATA_API_MAX_RATE",
         "DEFAULT_DATA_API_PERIOD_SECONDS",
-        "DEFAULT_ORDER_BOOK_STREAM_ROOT",
         "MarketBookState",
         "MarketStreamSnapshot",
         "PolymarketActivityPage",
@@ -327,8 +326,7 @@
         "collect_market_snapshots",
         "decode_market_messages",
         "market_operation_payload",
-        "market_subscription_payload",
-        "stream_order_book_data"
+        "market_subscription_payload"
       ],
       "tier_overrides": {
         "AsyncClobClient": "supported",
@@ -344,7 +342,6 @@
       "exports": [
         "AsyncKalshiClient",
         "AsyncKalshiWebSocketClient",
-        "DEFAULT_KALSHI_ORDER_BOOK_STREAM_ROOT",
         "KalshiBookSnapshot",
         "KalshiConnectFactory",
         "KalshiFilter",
@@ -368,8 +365,7 @@
         "normalize_market_tickers",
         "parse_kalshi_subscription_ack",
         "parse_kalshi_ticker_update",
-        "parse_kalshi_websocket_error",
-        "stream_kalshi_order_book_data"
+        "parse_kalshi_websocket_error"
       ],
       "tier_overrides": {
         "AsyncKalshiClient": "supported",
@@ -431,12 +427,10 @@
         "PublicBook",
         "PublicBookHealth",
         "RawCaptureReplay",
-        "RecordingOptions",
         "ReplayGap",
         "SubscriptionPlanValidation",
         "SubscriptionPlanValidator",
-        "capture_raw_ws",
-        "export_recording"
+        "capture_raw_ws"
       ],
       "tier_overrides": {
         "BookFrameObservation": "supported",
@@ -765,87 +759,11 @@
       "tier": "advanced"
     },
     {
-      "path": "pmkt.streaming.raw_reader.reconstruct_raw_capture",
-      "tier": "advanced"
-    },
-    {
       "path": "pmkt.streaming.raw_reader.read_session",
       "tier": "advanced"
     },
     {
       "path": "pmkt.streaming.raw_reader.iter_venue_messages",
-      "tier": "advanced"
-    },
-    {
-      "path": "pmkt.streaming.copy_merge.CopyMerge",
-      "tier": "advanced"
-    },
-    {
-      "path": "pmkt.streaming.copy_merge.CopyMergeError",
-      "tier": "advanced"
-    },
-    {
-      "path": "pmkt.streaming.copy_merge.MergeStats",
-      "tier": "advanced"
-    },
-    {
-      "path": "pmkt.streaming.copy_merge.MergedMessage",
-      "tier": "advanced"
-    },
-    {
-      "path": "pmkt.streaming.copy_merge.MessageKey",
-      "tier": "advanced"
-    },
-    {
-      "path": "pmkt.streaming.copy_merge.Occurrence",
-      "tier": "advanced"
-    },
-    {
-      "path": "pmkt.streaming.copy_merge.Origin",
-      "tier": "advanced"
-    },
-    {
-      "path": "pmkt.streaming.copy_merge.connection_occurrences",
-      "tier": "advanced"
-    },
-    {
-      "path": "pmkt.streaming.copy_merge.discover_sessions",
-      "tier": "advanced"
-    },
-    {
-      "path": "pmkt.streaming.copy_merge.message_key",
-      "tier": "advanced"
-    },
-    {
-      "path": "pmkt.streaming.copy_merge.session_occurrences",
-      "tier": "advanced"
-    },
-    {
-      "path": "pmkt.streaming.copy_coverage.CoverageInterval",
-      "tier": "advanced"
-    },
-    {
-      "path": "pmkt.streaming.copy_coverage.CoverageTracker",
-      "tier": "advanced"
-    },
-    {
-      "path": "pmkt.streaming.copy_coverage.SessionCoverage",
-      "tier": "advanced"
-    },
-    {
-      "path": "pmkt.streaming.copy_coverage.uncovered_intervals",
-      "tier": "advanced"
-    },
-    {
-      "path": "pmkt.streaming.copy_coverage.utc_microseconds",
-      "tier": "advanced"
-    },
-    {
-      "path": "pmkt.streaming.copy_merge_books.BookCheck",
-      "tier": "advanced"
-    },
-    {
-      "path": "pmkt.streaming.copy_merge_books.check_merged_books",
       "tier": "advanced"
     },
     {

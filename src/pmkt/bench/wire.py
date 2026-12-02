@@ -17,6 +17,7 @@ class WireReplay:
     ``frames`` are ``(received_monotonic_ns, raw_wire_bytes)`` pairs from a
     single connection generation, in receipt order. No transport is opened.
     Construction ingests every frame, so time it when measuring a replay.
+    Use ``RawCaptureReplay`` for session verification and generation changes.
     """
 
     def __init__(
