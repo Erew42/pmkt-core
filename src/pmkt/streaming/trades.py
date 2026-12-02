@@ -48,7 +48,7 @@ def recording_trade(venue: str, message: Mapping[str, Any]) -> dict[str, Any] | 
             "price": price,
             "quantity": quantity,
             # The outcome the taker is positioned for, not the book side consumed:
-            # "yes" lifted resting YES asks. See the note in historical_books.py.
+            # "yes" lifted resting YES asks. The taker bought YES or sold NO.
             "reported_side": _optional_text(payload.get("taker_side")),
             "venue_time_utc": _first_timestamp(
                 payload,

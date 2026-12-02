@@ -43,7 +43,6 @@ _LAZY_MODULES: dict[str, str] = {
     "data_api": "pmkt.exchanges.polymarket.data_api",
     "gamma": "pmkt.exchanges.polymarket.gamma",
     "order_book_stream": "pmkt.exchanges.polymarket.order_book_stream",
-    "subgraph": "pmkt.exchanges.polymarket.subgraph",
     "ws": "pmkt.exchanges.polymarket.ws",
 }
 
@@ -78,7 +77,6 @@ _LAZY_ATTRS: dict[str, tuple[str, str]] = {
         "pmkt.exchanges.polymarket.ws",
         "AsyncMarketWebSocketClient",
     ),
-    "AsyncSubgraphClient": ("pmkt.exchanges.polymarket.subgraph", "AsyncSubgraphClient"),
     "AsyncWebSocketClient": ("pmkt.exchanges.polymarket.ws", "AsyncWebSocketClient"),
     "DEFAULT_ORDER_BOOK_STREAM_ROOT": (
         "pmkt.exchanges.polymarket.order_book_stream",

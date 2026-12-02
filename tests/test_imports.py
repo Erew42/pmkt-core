@@ -81,7 +81,6 @@ def test_public_modules_import() -> None:
         "pmkt.exchanges.polymarket.clob",
         "pmkt.exchanges.polymarket.gamma",
         "pmkt.resolution",
-        "pmkt.streaming.collector",
         "pmkt.streaming.supervisor",
         "pmkt.text.normalization",
     ):

@@ -3,7 +3,7 @@ from __future__ import annotations
 import typer
 
 from pmkt.cli.features import compute_features_cmd
-from pmkt.cli.history import backfill_venue_history_cmd, record_topbooks_cmd
+from pmkt.cli.history import record_topbooks_cmd
 from pmkt.cli.ingest import (
     ingest_kalshi_historical_markets,
     ingest_kalshi_markets,
@@ -41,7 +41,6 @@ app.command("stream-kalshi-books")(stream_kalshi_books)
 app.command("record-raw-ws")(record_raw_ws)
 app.command("inspect-raw-capture")(inspect_raw_capture)
 app.command("compute-features")(compute_features_cmd)
-app.command("backfill-venue-history")(backfill_venue_history_cmd)
 app.command("record-topbooks")(record_topbooks_cmd)
 app.command("resolve-market-resolutions")(resolve_market_resolutions_cmd)
 

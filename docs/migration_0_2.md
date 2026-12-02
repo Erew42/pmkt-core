@@ -46,9 +46,9 @@ not imply a hard process wall-clock cutoff.
 
 ## Clients and resolution
 
-Use `AsyncGammaClient`, `AsyncClobClient`, `AsyncKalshiClient`, and
-`AsyncSubgraphClient`. The shorter names that aliased these asynchronous clients
-are removed. Native endpoint methods retain native identifiers and capabilities.
+Use `AsyncGammaClient`, `AsyncClobClient`, and `AsyncKalshiClient`. These names
+replace the shorter asynchronous client aliases. Native endpoint methods retain
+native identifiers and capabilities.
 
 | Old normalized call | New call |
 | --- | --- |

@@ -72,24 +72,6 @@ installed version.
 - `query`: run DuckDB SQL, optionally registering local Parquet datasets as views.
 - `compute-features`: compute book-derived data features.
 - `record-topbooks`: record normalized top-of-book observations.
-- `backfill-venue-history`: fetch public venue history. Kalshi trade backfills
-  read `trades_created_ts` and split the requested interval between
-  `/historical/trades` and `/markets/trades`, overlapping integer bounds around
-  the cutoff to retain fractional timestamps. Both cursors must be exhausted for
-  completion. The cutoff is re-read after each exhausted instrument; an advance
-  leaves it incomplete with a `cutoff_advanced` gap, since trades may have migrated
-  between reads. An unavailable or malformed cutoff emits a fetch-error gap.
-  Positive `--max-trade-pages` and `--trade-limit` bound the total pages per
-  instrument across both endpoints and the rows per page. The persisted summary's
-  `trade_partitions` reports completeness, stop reason, pages, rows and continuation
-  cursor per instrument. Page caps, repeated/cyclic cursors, and fetch/parse
-  failures leave the requested interval incomplete and emit a trade gap with
-  details in `raw_json`; returned trade timestamps do not prove interval coverage.
-  Malformed entries (including empty objects) and duplicate trade keys reject the
-  whole page while retaining accepted earlier pages. Identical rows seen across
-  the two endpoints are retained once (ignoring receipt time); conflicting rows
-  are rejected. Duplicate keys are checked across all requested tickers; valid
-  empty lists indicate cursor exhaustion when there is no continuation cursor.
 
 ## Capture and reconstruction commands
 
@@ -185,14 +167,8 @@ the Python API still makes one cycle when both bounds are omitted. Its interval
 and observational age defaults come from `record_topbooks`;
 `--max-stale-seconds` accepts a negative value to disable that age flag.
 
-`backfill-venue-history` and `compute-features` forward only supplied settings;
-their library APIs own the defaults. History `--fidelity` is Polymarket sampling
-resolution in minutes; `--period-interval` is Kalshi candle duration in minutes.
-Polymarket `--interval` selects the history time span rather than sampling
-resolution. `--fidelity` and `--period-interval` must be at least 1; the
-library also rejects nonpositive values before any fetch. Explicit zero
-timestamps, empty selectors, and `--skip-trades`/`--live` are forwarded to the
-existing owner validation without being replaced by defaults.
+`compute-features` forwards only supplied settings. Its Python API owns the
+defaults.
 
 Catalog discovery and current refresh inherit the collector-owned
 `DEFAULT_MAX_PAGES_PER_LANE` when `--max-pages` is omitted. The cap is a local
@@ -205,21 +181,13 @@ strict ratio boundaries; named catalog policy constants own the trigger values.
 Application entrypoints explicitly load `PmktConfig.from_env()` and pass the
 result to core clients. Python client construction alone uses deterministic
 defaults. Repository API-check/example scripts now use `--max-attempts` for the
-total request budget; `--max-retries` is removed. Existing `pmkt` command names
-remain; live recording has the deliberate format migration described above.
+total request budget, replacing `--max-retries`. See the capture commands above
+for the live recording format.
 
 Repository `scripts/contract_check.py` and `scripts/update_openapi_examples.py`
 also accept `--data-base-url` (default `https://data-api.polymarket.com`) for
 their public Data API `/v2/oi` check and example. This does not add a `pmkt`
 command or require account credentials.
-
-## Research scripts
-
-`python scripts/collect_polymarket_wallets_rpc.py --output data/wallet-registry`
-collects a wallet registry from public Polygon RPC trade events on POSIX hosts.
-Native Windows is unsupported; use Linux/WSL. See
-[the collection and evidence contract](docs/wallet_registry_rpc.md) for its
-options, RPC pacing, exports, resumability and coverage limits.
 
 ## Offline speed benchmarks
 

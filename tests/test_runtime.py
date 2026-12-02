@@ -26,7 +26,6 @@ from pmkt.errors import (
 from pmkt.exchanges.kalshi import AsyncKalshiClient
 from pmkt.exchanges.polymarket import AsyncClobClient, AsyncGammaClient
 from pmkt.exchanges.polymarket.data_api import AsyncPolymarketDataClient
-from pmkt.exchanges.polymarket.subgraph import AsyncSubgraphClient
 
 
 def test_market_not_found_error_survives_pickle_and_copy() -> None:
@@ -84,7 +83,6 @@ async def test_supplied_config_clients_ignore_environment(
         gamma_api_url="https://gamma.test",
         clob_api_url="https://clob.test",
         polymarket_data_api_url="https://data.test",
-        subgraph_api_url="https://subgraph.test",
         kalshi_api_url="https://kalshi.test/trade-api/v2",
     )
     second_config = PmktConfig(gamma_api_url="https://gamma-two.test")
@@ -93,7 +91,6 @@ async def test_supplied_config_clients_ignore_environment(
         AsyncGammaClient(config=second_config),
         AsyncClobClient(config=config),
         AsyncPolymarketDataClient(config=config),
-        AsyncSubgraphClient(config=config),
         AsyncKalshiClient(config=config),
     )
     try:
@@ -102,7 +99,6 @@ async def test_supplied_config_clients_ignore_environment(
             "https://gamma-two.test",
             "https://clob.test",
             "https://data.test",
-            "https://subgraph.test",
             "https://kalshi.test/trade-api/v2",
         ]
     finally:
@@ -120,17 +116,16 @@ async def test_explicit_endpoint_precedes_supplied_config_and_positionals_remain
     gamma = AsyncGammaClient("https://explicit.test", transport, limiter, policy, config=config)
     clob = AsyncClobClient("https://explicit.test", transport, limiter)
     data = AsyncPolymarketDataClient("https://explicit.test", transport, limiter)
-    subgraph = AsyncSubgraphClient("https://explicit.test", transport, limiter)
     kalshi = AsyncKalshiClient("https://explicit.test", transport=transport, limiter=limiter)
     try:
         assert gamma.base_url == "https://explicit.test"
         assert all(
             client.base_url == "https://explicit.test"
-            for client in (clob, data, subgraph, kalshi)
+            for client in (clob, data, kalshi)
         )
     finally:
         await asyncio.gather(
-            gamma.close(), clob.close(), data.close(), subgraph.close(), kalshi.close()
+            gamma.close(), clob.close(), data.close(), kalshi.close()
         )
 
 
@@ -142,7 +137,6 @@ async def test_explicit_endpoint_precedes_supplied_config_and_positionals_remain
         AsyncGammaClient,
         AsyncClobClient,
         AsyncPolymarketDataClient,
-        AsyncSubgraphClient,
         AsyncKalshiClient,
     ],
 )
@@ -159,32 +153,6 @@ def test_rest_client_timeout_must_be_finite_positive_numeric(
             config=PmktConfig(),
             timeout_s=timeout_s,  # type: ignore[arg-type]
         )
-
-
-@pytest.mark.asyncio
-async def test_subgraph_condition_lookup_returns_all_matching_markets() -> None:
-    rows = [
-        {"id": f"{i:04d}", "conditionId": f"0x{i // 2:064x}"} for i in range(1003)
-    ]
-    conditions = [row["conditionId"] for row in rows] + ["0x" + "f" * 64]
-    offsets = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        payload = json.loads(request.content)
-        variables = payload["variables"]
-        offset = variables["skip"] if "skip: $skip" in payload["query"] else 0
-        assert offset not in offsets
-        offsets.append(offset)
-        selected = set(variables["conditions"])
-        matches = [row for row in rows if row["conditionId"] in selected]
-        size = variables.get("first", 1000)
-        return httpx.Response(200, json={"data": {"markets": matches[offset:offset + size]}})
-
-    async with AsyncSubgraphClient(transport=httpx.MockTransport(handler)) as client:
-        found = await client.markets_by_condition_ids(conditions)
-
-    assert found == rows
-    assert offsets == [0, 1000]
 
 
 @pytest.mark.asyncio

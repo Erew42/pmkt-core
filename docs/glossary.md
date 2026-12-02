@@ -105,10 +105,9 @@ columns and dtypes run `pmkt schema show <version>`; this page is a map, not a s
   `oracle_resolved_chain_pending`) and `confidence` are separate: `canonical` is
   the venue's authoritative source (`canonical_source`: Polygon CTF payout for
   Polymarket, settlement fields for Kalshi). `payouts` are per-outcome numerators.
-- **Wallets.** Core has no wallet census. It has Data API participant reads
-  (`market_participants`, `wallet_history`, `holders_page`) and the registry
-  collector `scripts/collect_polymarket_wallets_rpc.py`. A wallet is a public
-  proxy address, not an identity, and trades do not reconcile to positions.
+- **Wallets.** Core offers Data API participant reads (`market_participants`,
+  `wallet_history`, `holders_page`). A wallet is a public proxy address, not
+  an identity, and trades do not reconcile to positions.
 
 ## Schemas and time
 

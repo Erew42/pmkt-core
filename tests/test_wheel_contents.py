@@ -33,9 +33,15 @@ FORBIDDEN_WHEEL_PREFIXES = (
 FORBIDDEN_WHEEL_FILES = {
     "pmkt/auth.py",
     "pmkt/polymarket_paper_canary.py",
+    "pmkt/data/historical_books.py",
     "pmkt/data/sports_corpus.py",
+    "pmkt/exchanges/adapter.py",
     "pmkt/exchanges/kalshi/auth.py",
     "pmkt/exchanges/polymarket/sdk.py",
+    "pmkt/exchanges/polymarket/subgraph.py",
+    "pmkt/resolution/evm_logs.py",
+    "pmkt/streaming/collector.py",
+    "pmkt/streaming/measurement.py",
 }
 
 
@@ -399,121 +405,6 @@ assert "pmkt.streaming" not in sys.modules
         text=True,
     )
     assert kalshi_runtime.returncode == 0, kalshi_runtime.stderr
-
-    example = tmp_path / "polymarket_history_example.py"
-    example.write_bytes((ROOT / "scripts" / example.name).read_bytes())
-    example_runtime_script = r'''
-import pathlib
-import runpy
-import sys
-
-sys.path.insert(0, sys.argv[1])
-runpy.run_path(sys.argv[2], run_name="__main__")
-assert pathlib.Path(sys.modules["pmkt"].__file__).is_relative_to(pathlib.Path(sys.argv[1]))
-'''
-    example_runtime = subprocess.run(
-        [
-            sys.executable,
-            "-I",
-            "-c",
-            example_runtime_script,
-            str(installed),
-            str(example),
-        ],
-        cwd=tmp_path,
-        capture_output=True,
-        text=True,
-    )
-    assert example_runtime.returncode == 0, example_runtime.stderr
-    assert json.loads(example_runtime.stdout) == {
-        "accepted_rows": 2,
-        "price_basis": "venue_defined",
-        "prices": [0.35, 0.4],
-        "raw_rows": 2,
-        "source_completeness": "unknown",
-        "token_id": "offline-token",
-    }
-
-    kalshi_example = tmp_path / "kalshi_candles_example.py"
-    kalshi_example.write_bytes((ROOT / "scripts" / kalshi_example.name).read_bytes())
-    kalshi_example_runtime = subprocess.run(
-        [
-            sys.executable,
-            "-I",
-            "-c",
-            example_runtime_script,
-            str(installed),
-            str(kalshi_example),
-        ],
-        cwd=tmp_path,
-        capture_output=True,
-        text=True,
-    )
-    assert kalshi_example_runtime.returncode == 0, kalshi_example_runtime.stderr
-    assert json.loads(kalshi_example_runtime.stdout) == {
-        "accepted_rows": 1,
-        "close": 0.4,
-        "dataset": "historical",
-        "source_completeness": "unknown",
-        "ticker": "OFFLINE-CANDLE-MARKET",
-        "volume_contracts": 12.5,
-    }
-
-    resolution_example = tmp_path / "resolution_example.py"
-    resolution_example.write_bytes(
-        (ROOT / "scripts" / resolution_example.name).read_bytes()
-    )
-    resolution_example_runtime = subprocess.run(
-        [
-            sys.executable,
-            "-I",
-            "-c",
-            example_runtime_script,
-            str(installed),
-            str(resolution_example),
-        ],
-        cwd=tmp_path,
-        capture_output=True,
-        text=True,
-    )
-    assert resolution_example_runtime.returncode == 0, resolution_example_runtime.stderr
-    assert json.loads(resolution_example_runtime.stdout) == {
-        "canonical_source": "polygon_ctf",
-        "market_key": "offline-market",
-        "payouts": ["1", "0"],
-        "resolver_version": "market_resolution_resolver.v3",
-        "winner": "yes",
-    }
-
-    resolution_batch_example = tmp_path / "resolution_batch_example.py"
-    resolution_batch_example.write_bytes(
-        (ROOT / "scripts" / resolution_batch_example.name).read_bytes()
-    )
-    resolution_batch_example_runtime = subprocess.run(
-        [
-            sys.executable,
-            "-I",
-            "-c",
-            example_runtime_script,
-            str(installed),
-            str(resolution_batch_example),
-        ],
-        cwd=tmp_path,
-        capture_output=True,
-        text=True,
-    )
-    assert resolution_batch_example_runtime.returncode == 0, (
-        resolution_batch_example_runtime.stderr
-    )
-    assert json.loads(resolution_batch_example_runtime.stdout) == {
-        "market_keys": ["offline-b", "offline-a", "offline-b"],
-        "resolver_versions": [
-            "market_resolution_resolver.v3",
-            "market_resolution_resolver.v3",
-            "market_resolution_resolver.v3",
-        ],
-        "winners": ["yes", "yes", "yes"],
-    }
 
     positive = tmp_path / "catalog_positive.py"
     positive.write_text(

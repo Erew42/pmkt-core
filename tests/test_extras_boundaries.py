@@ -23,7 +23,6 @@ MINIMAL_IMPORT_MODULES = (
     "pmkt.exchanges.kalshi.client",
     "pmkt.exchanges.polymarket.clob",
     "pmkt.exchanges.polymarket.gamma",
-    "pmkt.exchanges.polymarket.subgraph",
     "pmkt.exchanges.read_auth",
     "pmkt.models",
     "pmkt.errors",

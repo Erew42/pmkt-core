@@ -85,7 +85,6 @@ jobs:
               tests/test_duckdb_storage.py
               tests/test_features.py
               tests/test_gamma.py
-              tests/test_historical_books.py
               tests/test_io.py
               tests/test_kalshi.py
               tests/test_kalshi_historical_ingest.py
@@ -97,15 +96,9 @@ jobs:
               tests/test_normalize.py
               tests/test_openapi_params.py
               tests/test_polymarket_data_api.py
-              tests/test_wallet_registry_export.py
-              tests/test_wallet_registry_lifecycle.py
-              tests/test_wallet_registry_rpc.py
-              tests/test_wallet_registry_review.py
-              tests/test_wallet_registry_storage.py
               tests/test_recorder.py
               tests/test_resolution.py
               tests/test_resolution_evm.py
-              tests/test_resolution_evm_logs.py
               tests/test_resolution_batch.py
               tests/test_resolution_cache.py
               tests/test_resolution_terminal_labels.py
@@ -114,7 +107,6 @@ jobs:
               tests/test_schema_registry_validation.py
               tests/test_sqlite_wal.py
               tests/test_taxonomy_evidence.py
-              tests/test_venue_adapter.py
           - name: feeds-streaming
             paths: >-
               tests/test_kalshi_integration.py
@@ -134,8 +126,6 @@ jobs:
               tests/test_raw_reader.py
               tests/test_copy_merge.py
               tests/test_raw_inspection.py
-              tests/test_streaming_collector.py
-              tests/test_streaming_measurement.py
               tests/test_ws_transport.py
               tests/test_ws.py
           - name: cli

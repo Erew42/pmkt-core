@@ -35,7 +35,7 @@ candle-history workflows on 2026-09-11, and archived market listing on
 - `/markets/candlesticks` provides batched live-dataset candlesticks for up to 100 market tickers and up to 10,000 candles total. Source: <https://docs.kalshi.com/api-reference/market/batch-get-market-candlesticks>
 - `/historical/markets/{ticker}/candlesticks` provides archived market candlesticks after Kalshi's historical cutoff, with the same inclusive `start_ts`/`end_ts` labels. The single-market live and historical endpoints do not publish a numeric cap. Source: <https://docs.kalshi.com/api-reference/historical/get-historical-market-candlesticks>
 - `/historical/trades` provides historical trade context. Source: <https://docs.kalshi.com/api-reference/historical/get-historical-trades>
-- There is no documented historical topbook or historical depth endpoint. `/markets/{ticker}/orderbook` is a current order-book snapshot endpoint, so CR-10.1 recording is required for forward-looking executable topbook evidence.
+- There is no documented historical topbook or historical depth endpoint. `/markets/{ticker}/orderbook` is a current order-book snapshot endpoint, so live recording is required for forward-looking executable topbook evidence.
 - `AsyncKalshiClient.get_candles(...)` is the supported single-market,
   explicit-window adapter. Auto routing compares native market settlement with
   the retained `market_settled_ts` cutoff; explicit source modes do not switch.
@@ -54,9 +54,8 @@ candle-history workflows on 2026-09-11, and archived market listing on
   across both 2025 fall and 2026 spring DST transitions support this bounded
   analytical rule; it is not a vendor timezone or calendar-day guarantee.
 
-## Implementation Notes
+## Persisted datasets
 
-- CR-10.0 writes `historical_price.v1`, Kalshi trade context as `trade.v1`,
-  `venue_history_capability.v1`, and `historical_backfill_gap.v1`.
-- Unsupported topbook/depth backfill is recorded as explicit gap rows instead of silently omitted.
-- CR-10.2 must consume recorded `topbook.v1` rows for decision-time arbitrage checks; historical price/candle rows are only contextual diagnostics.
+The schema registry retains `historical_price.v1`, `trade.v1`,
+`venue_history_capability.v1`, and `historical_backfill_gap.v1` for
+inspection and validation of existing datasets.

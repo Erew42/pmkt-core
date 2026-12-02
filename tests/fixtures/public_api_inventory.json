@@ -283,7 +283,6 @@
     "pmkt.exchanges": {
       "default_tier": "advanced",
       "exports": [
-        "VenueAdapter",
         "kalshi",
         "polymarket"
       ],
@@ -296,7 +295,6 @@
         "AsyncGammaClient",
         "AsyncMarketWebSocketClient",
         "AsyncPolymarketDataClient",
-        "AsyncSubgraphClient",
         "AsyncWebSocketClient",
         "DEFAULT_DATA_API_MAX_RATE",
         "DEFAULT_DATA_API_PERIOD_SECONDS",
@@ -423,10 +421,6 @@
     "pmkt.streaming": {
       "default_tier": "advanced",
       "exports": [
-        "CliImportTimingResult",
-        "CliImportTimingSpec",
-        "FakeWebsocketReplayConfig",
-        "FakeWebsocketReplayReport",
         "FeedPreflightReport",
         "FeedRecoveryAction",
         "FeedShardHealth",
@@ -435,19 +429,10 @@
         "PublicBook",
         "PublicBookHealth",
         "RecordingOptions",
-        "RuntimeFeedProjectionRecorder",
-        "StreamDatasetSpec",
-        "StreamRunOutputs",
-        "StreamSinkSet",
         "SubscriptionPlanValidation",
         "SubscriptionPlanValidator",
         "capture_raw_ws",
-        "default_cli_import_timing_specs",
-        "export_recording",
-        "measure_cli_import_timing",
-        "pr15_fake_websocket_replay_config",
-        "run_fake_websocket_load_replay",
-        "validate_parquet_rotation_config"
+        "export_recording"
       ],
       "tier_overrides": {
         "ManagedBookFeed": "supported",
@@ -675,27 +660,6 @@
     {
       "path": "pmkt.resolution.evm.EvmRpcError",
       "tier": "supported"
-    },
-    {
-      "path": "pmkt.resolution.evm_logs.PolygonLogReader",
-      "tier": "native",
-      "methods": [
-        "ensure_polygon",
-        "get_logs",
-        "iter_logs"
-      ]
-    },
-    {
-      "path": "pmkt.resolution.evm_logs.OrderFilled",
-      "tier": "native"
-    },
-    {
-      "path": "pmkt.resolution.evm_logs.decode_order_filled",
-      "tier": "native"
-    },
-    {
-      "path": "pmkt.resolution.evm_logs.split_block_range",
-      "tier": "native"
     },
     {
       "path": "pmkt.records.ResultProvenance",
