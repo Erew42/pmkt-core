@@ -373,3 +373,82 @@ def test_replay_reads_original_sample_bytes_in_a_verified_seal(tmp_path, venue):
     items = list(RawCaptureReplay(tmp_path))
     assert [frame.payload_raw for frame in items] == [row["payload_raw"] for row in rows]
     assert inspect_session(tmp_path)["frame_count"] == len(rows)
+
+
+@pytest.mark.asyncio
+async def test_replay_advances_quiet_shard_clock_and_keeps_snapshot_request_barrier(tmp_path):
+    session = tmp_path / "session"
+    sink = NonblockingCaptureSink(session, venue="polymarket")
+    try:
+        sink(BookFrameObservation("polymarket", "0", 1, 10, 10, "connected",
+                                  {"instruments": ["a"], "liveness_ns": 100, "snapshot_ns": 50}))
+        sink(BookFrameObservation("polymarket", "1", 1, 10, 10, "connected",
+                                  {"instruments": ["b"], "liveness_ns": 100, "snapshot_ns": 50}))
+        sink(BookFrameObservation("polymarket", "0", 1, 20, 20, "frame", json.dumps(snapshot("polymarket", "a")).encode()))
+        sink(BookFrameObservation("polymarket", "0", 1, 25, 25, "snapshot_request", {"instruments": ["a"]}))
+        sink(BookFrameObservation("polymarket", "0", 1, 30, 30, "queue_gap", {"dropped": 1}))
+        sink(BookFrameObservation("polymarket", "0", 1, 40, 40, "frame", json.dumps(snapshot("polymarket", "a")).encode()))
+        sink(BookFrameObservation("polymarket", "0", 1, 45, 45, "snapshot_requested", {"instruments": ["a"]}))
+        sink(BookFrameObservation("polymarket", "1", 1, 200, 200, "frame", json.dumps(snapshot("polymarket", "b")).encode()))
+    finally:
+        await sink.close()
+    replay = RawCaptureReplay(session)
+    books_a = []
+    for item in replay:
+        books_a.append((getattr(item, "frame_type", type(item).__name__), replay.book("0", "a") is not None))
+    # Initial snapshot at t=20 is usable; after snapshot_request + queue_gap + snapshot (t=40),
+    # barrier withholds 'a' until snapshot_requested (t=45); at t=200 quiet shard 0 expires (>100ns).
+    text_books = [entry for entry in books_a if entry[0] == "text"]
+    assert text_books == [("text", True), ("text", False), ("text", False)]
+    assert ("snapshot_requested", True) in books_a
+
+
+def test_replay_ignores_kalshi_side_channel_error(tmp_path):
+    writer = ChunkWriter(tmp_path, "id", "kalshi", "k")
+    _seed(writer, "kalshi", command=1)
+    writer.write("subscription", json.dumps({
+        "id": 2, "cmd": "subscribe", "params": {"channels": ["trade"], "market_tickers": ["a"]},
+    }), 1, "sent")
+    writer.write("text", json.dumps(_ack(1)), 1)
+    writer.write("text", json.dumps(snapshot("kalshi")), 1)
+    writer.write("text", json.dumps({"type": "error", "id": 2, "msg": {"code": 9, "msg": "denied"}}), 1)
+    writer.seal()
+    replay = RawCaptureReplay(tmp_path)
+    for _ in replay:
+        pass
+    assert replay.book("0", "a") is not None
+
+
+@pytest.mark.asyncio
+async def test_managed_missing_or_truncated_final_and_duplicate_envelope_keys(tmp_path):
+    managed = tmp_path / "managed"
+    sink = NonblockingCaptureSink(managed, venue="polymarket")
+    try:
+        sink(BookFrameObservation("polymarket", "0", 1, 10, 10, "connected",
+                                  {"instruments": ["a"], "liveness_ns": 100, "snapshot_ns": 50}))
+    finally:
+        await sink.close()
+    assert _inspect(managed)[0] == 0
+    (managed / "FINAL.json").write_text("{broken", encoding="utf-8")
+    assert _inspect(managed)[0] == 3
+    (managed / "FINAL.json").unlink()
+    assert _inspect(managed)[0] == 3
+
+    dup = tmp_path / "dup"
+    dup.mkdir()
+    raw_line = (
+        b'{"schema":"polymarket.public_raw_frame.v1","venue":"polymarket","recording_id":"id",'
+        b'"connection_generation":1,"local_frame_seq":17,"local_frame_seq":1,'
+        b'"received_utc":"2026-01-01T00:00:00Z","received_monotonic_ns":1,'
+        b'"frame_type":"text","direction":"received","payload_raw":"{}"}\n'
+    )
+    compressed = gzip.compress(raw_line)
+    chunk = dup / "chunk_000001.jsonl.gz"
+    chunk.write_bytes(compressed)
+    chunk.with_name(chunk.name + ".manifest.json").write_text(json.dumps({
+        "schema": "polymarket.public_raw_chunk.v1", "venue": "polymarket", "recording_id": "id",
+        "filename": chunk.name, "size_bytes": len(compressed),
+        "sha256": hashlib.sha256(compressed).hexdigest(),
+        "first_frame_seq": 1, "last_frame_seq": 1, "frame_count": 1, "previous_chunk_sha256": None,
+    }))
+    assert _inspect(dup)[0] == 1

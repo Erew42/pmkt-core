@@ -56,6 +56,7 @@ class _Shard:
     command_id: int | None = None
     ack: bytes | None = None
     other_channels: dict[int, list[str]] = field(default_factory=dict)
+    in_flight_requests: set[str] = field(default_factory=set)
     feed: _native.ShardFeed | None = None
 
     def invalidate(self, reason: str) -> None:
@@ -68,6 +69,7 @@ class _Shard:
         self.command_id = None
         self.ack = None
         self.other_channels.clear()
+        self.in_flight_requests.clear()
 
 
 def _venue(value: object, path: Path) -> _Venue:
@@ -108,13 +110,19 @@ class RawCaptureReplay:
         self._legacy = False
         self._managed = False
         self._started = False
+        self._now_ns: int = 0
 
     def book(self, shard_id: str, instrument: str) -> tuple[_Ladder, _Ladder] | None:
         """Return exact-decimal bids and asks on the YES basis, when usable."""
         shard = self._shards.get(shard_id)
-        if shard is None or shard.feed is None or not shard.subscribed:
+        if (
+            shard is None
+            or shard.feed is None
+            or not shard.subscribed
+            or instrument in shard.in_flight_requests
+        ):
             return None
-        observed = shard.feed.read_book(instrument, shard.now_ns)
+        observed = shard.feed.read_book(instrument, max(shard.now_ns, self._now_ns))
         return None if observed is None else (observed["bids"], observed["asks"])
 
     def __iter__(self) -> Iterator[RawFrame | ChunkGap | ReplayGap]:
@@ -259,6 +267,7 @@ class RawCaptureReplay:
                 # per generation and sent orderbook_delta with command 1, YES mode.
                 shard.command_id = 1 if self._venue == "kalshi" else None
         shard.now_ns = now
+        self._now_ns = max(self._now_ns, now)
         if (kind in {"connecting", "connected"} and frame.direction == "local") or (
             kind == "subscription" and frame.direction == "sent"
         ):
@@ -287,9 +296,17 @@ class RawCaptureReplay:
                 if frame.direction in {"received", "received_control_base64"}:
                     feed.heartbeat(generation, now)
             elif kind == "snapshot_request":
-                feed.begin_requests(generation, now)
+                req_payload = self._payload(frame.payload_raw)
+                req_ids = (
+                    _instruments(req_payload.get("instruments"), self.session)
+                    if "instruments" in req_payload
+                    else []
+                )
+                begun = feed.begin_requests(generation, now)
+                shard.in_flight_requests.update(req_ids or begun)
             elif kind == "snapshot_requested":
                 ids = _instruments(self._payload(frame.payload_raw).get("instruments"), self.session)
+                shard.in_flight_requests.difference_update(ids)
                 feed.finish_requests(generation, ids, now)
             elif frame.direction == "received" and kind in {"text", "binary_base64"}:
                 if kind == "binary_base64" and not managed:
@@ -322,17 +339,26 @@ class RawCaptureReplay:
 
     def _ingest(self, shard_id: str, shard: _Shard, feed: _native.ShardFeed, wire: bytes) -> None:
         ack = None
-        if self._venue == "kalshi" and b'"subscribed"' in wire and wire.lstrip().startswith(b"{"):
+        if (
+            self._venue == "kalshi"
+            and (b'"subscribed"' in wire or b'"error"' in wire)
+            and wire.lstrip().startswith(b"{")
+        ):
             try:
                 candidate = json.loads(wire)
             except (ValueError, RecursionError):
                 candidate = {}
-            if isinstance(candidate, dict) and candidate.get("type") == "subscribed":
-                ack = wire
-                command, msg = candidate.get("id"), candidate.get("msg")
-                if type(command) is int and isinstance(msg, dict) and (
-                    msg.get("channel") in shard.other_channels.get(command, [])
-                ):
+            if isinstance(candidate, dict):
+                msg_type = candidate.get("type")
+                command = candidate.get("id")
+                if msg_type == "subscribed":
+                    ack = wire
+                    msg = candidate.get("msg")
+                    if type(command) is int and isinstance(msg, dict) and (
+                        msg.get("channel") in shard.other_channels.get(command, [])
+                    ):
+                        return
+                elif msg_type == "error" and type(command) is int and command in shard.other_channels:
                     return
         feed.ingest(shard_id, shard.kernel_generation, wire, shard.now_ns, detach=False)
         if ack is not None:

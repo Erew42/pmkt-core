@@ -109,9 +109,18 @@ def _chunk_index(chunk: SealedChunk) -> int:
     return int(chunk.path.name.split("_")[1].split(".")[0])
 
 
+def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    obj: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError(f"duplicate JSON key: {key!r}")
+        obj[key] = value
+    return obj
+
+
 def _object(path: Path) -> dict[str, Any]:
     try:
-        value = json.loads(path.read_text(encoding="utf-8"))
+        value = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_reject_duplicate_keys)
     # RecursionError: pathologically nested JSON (never written by our writer).
     except (OSError, UnicodeError, ValueError, RecursionError) as exc:
         raise RawCaptureError(f"{path}: cannot read JSON object: {exc}") from exc
@@ -188,19 +197,32 @@ def list_session_chunks(session: str | Path) -> SessionChunks:
                 incomplete.append(path)
     # Sort numerically: as strings, chunk_1000000 would sort before chunk_999999.
     chunks.sort(key=_chunk_index)
+    managed_session = False
+    if prov_path := files.get("PROVENANCE.json"):
+        try:
+            managed_session = _object(prov_path).get("capture_format") == _MANAGED_CAPTURE_FORMAT
+        except RawCaptureError:
+            managed_session = False
     if final_path := files.get("FINAL.json"):
         # Standalone state files remain advisory. The managed writer publishes
         # a final seal inventory before removing its durable open marker.
         try:
             final = _object(final_path)
+            final_valid = True
         except RawCaptureError:
             final = {}
-        if final.get("capture_format") == _MANAGED_CAPTURE_FORMAT and (
-            final.get("partial") is not False
+            final_valid = False
+        is_managed_final = managed_session or final.get("capture_format") == _MANAGED_CAPTURE_FORMAT
+        if is_managed_final and (
+            not final_valid
+            or final.get("capture_format") != _MANAGED_CAPTURE_FORMAT
+            or final.get("partial") is not False
             or final.get("closed_chunk_count") != (_chunk_index(chunks[-1]) if chunks else 0)
             or final.get("final_chunk_sha256") != (chunks[-1].manifest["sha256"] if chunks else None)
         ):
             incomplete.append(final_path)
+    elif managed_session:
+        incomplete.append(root / "FINAL.json")
     return SessionChunks(tuple(chunks), tuple(sorted(incomplete)))
 
 
@@ -280,7 +302,10 @@ def _read_chunk(chunk: SealedChunk, *, verify: bool) -> Iterator[RawFrame]:
             with gzip.open(compressed, "rt", encoding="utf-8") as source:
                 for line_number, line in enumerate(source, 1):
                     try:
-                        frame = _frame(json.loads(line), path)
+                        frame = _frame(
+                            json.loads(line, object_pairs_hook=_reject_duplicate_keys),
+                            path,
+                        )
                     except (ValueError, TypeError, RecursionError) as exc:
                         raise RawCaptureError(
                             f"{path}: line {line_number}: {exc}"
