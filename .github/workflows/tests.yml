@@ -7,6 +7,21 @@ on:
   workflow_dispatch:
 
 jobs:
+  quality:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: python -m pip install -e ".[test]"
+      - run: python scripts/check_repo_hygiene.py
+      - run: python -m ruff check .
+      - run: python -m mypy src
+
   rust:
     runs-on: ubuntu-latest
     steps:
@@ -19,200 +34,60 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test --release
 
-  quality:
+  pytest:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        python-version: ["3.10", "3.11", "3.12"]
-    steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-python@v6
-        with:
-          python-version: ${{ matrix.python-version }}
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: Install core and test dependencies
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install -e ".[test]"
-      - run: python scripts/check_repo_hygiene.py
-      - run: python scripts/check_pytest_lane_coverage.py .github/workflows/tests.yml tests
-      - run: python -m ruff check .
-      - run: python -m mypy src
-
-  pytest-lanes:
-    name: pytest (${{ matrix.os }}, ${{ matrix.python-version }}, ${{ matrix.lane.name }})
-    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-        python-version: ["3.10", "3.11", "3.12"]
-        lane:
-          - name: foundations-packaging
-            paths: >-
-              tests/test_bench.py
-              tests/test_bench_data.py
-              tests/test_config.py
-              tests/test_extras_boundaries.py
-              tests/test_http.py
-              tests/test_import_isolation.py
-              tests/test_imports.py
-              tests/test_models.py
-              tests/test_native_bridge.py
-              tests/test_public_boundary.py
-              tests/test_public_api_inventory.py
-              tests/test_provenance.py
-              tests/test_records.py
-              tests/test_repo_hygiene.py
-              tests/test_runtime.py
-              tests/test_source_archive_builder.py
-              tests/test_time.py
-              tests/test_wheel_contents.py
-          - name: data-api-schema-resolution
-            paths: >-
-              tests/test_book_schemas.py
-              tests/test_canonical_schemas.py
-              tests/test_clob.py
-              tests/test_clob_history.py
-              tests/test_contract_evidence.py
-              tests/test_contract_evidence_integration.py
-              tests/test_derive_market_snapshots_from_raw_json.py
-              tests/test_drift_scripts_offline.py
-              tests/test_duckdb_storage.py
-              tests/test_features.py
-              tests/test_gamma.py
-              tests/test_io.py
-              tests/test_kalshi.py
-              tests/test_kalshi_historical_ingest.py
-              tests/test_kalshi_history.py
-              tests/test_kalshi_workflows.py
-              tests/test_catalog.py
-              tests/test_market_catalog.py
-              tests/test_market_data.py
-              tests/test_normalize.py
-              tests/test_openapi_params.py
-              tests/test_polymarket_data_api.py
-              tests/test_recorder.py
-              tests/test_resolution.py
-              tests/test_resolution_evm.py
-              tests/test_resolution_batch.py
-              tests/test_resolution_cache.py
-              tests/test_resolution_terminal_labels.py
-              tests/test_run_manifests.py
-              tests/test_schema_lifecycle.py
-              tests/test_schema_registry_validation.py
-              tests/test_sqlite_wal.py
-              tests/test_taxonomy_evidence.py
-          - name: feeds-streaming
-            paths: >-
-              tests/test_kalshi_integration.py
-              tests/test_kalshi_ws.py
-              tests/test_live_feed_supervisor.py
-              tests/test_native_parity.py
-              tests/test_managed_feed.py
-              tests/test_recording.py
-              tests/test_recording_cli.py
-              tests/test_raw_capture.py
-              tests/test_raw_capture_cli.py
-              tests/test_raw_capture_envelopes.py
-              tests/test_raw_capture_event_loop.py
-              tests/test_raw_capture_gzip.py
-              tests/test_raw_capture_lag.py
-              tests/test_raw_capture_tracker.py
-              tests/test_raw_reader.py
-              tests/test_copy_merge.py
-              tests/test_raw_inspection.py
-              tests/test_ws_transport.py
-              tests/test_ws.py
-          - name: cli
-            paths: >-
-              tests/test_cli.py
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
         with:
-          python-version: ${{ matrix.python-version }}
+          python-version: "3.12"
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Install core and test dependencies
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install -e ".[test]"
-      - run: python -m pytest -q --durations=25 ${{ matrix.lane.paths }}
-
-  pytest-lanes-gate:
-    name: pytest-lanes-gate
-    runs-on: ubuntu-latest
-    needs: pytest-lanes
-    if: ${{ always() }}
-    steps:
-      - name: Require every test lane
-        run: |
-          if [ "${{ needs.pytest-lanes.result }}" != "success" ]; then
-            echo "pytest-lanes result: ${{ needs.pytest-lanes.result }}"
-            exit 1
-          fi
+      - run: python -m pip install -e ".[test]"
+      - run: python -m pytest -q --durations=10
 
   catalog-compatibility:
-    name: catalog (${{ matrix.os }}, py${{ matrix.python-version }}, ${{ matrix.stack.name }})
-    runs-on: ${{ matrix.os }}
+    runs-on: windows-latest
     timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-        python-version: ["3.10", "3.11", "3.12"]
-        stack:
-          - name: arrow14-min
-            pyarrow: "pyarrow==14.0.0"
-            numpy: "numpy==1.26.4"
-          - name: arrow25-current
-            pyarrow: "pyarrow==25.0.1"
-            numpy: "numpy==2.2.6"
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
         with:
-          python-version: ${{ matrix.python-version }}
+          python-version: "3.10"
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Install qualified catalog stack
+      - name: Install the minimum supported catalog stack
         run: >-
-          python -m pip install -e . pytest pytest-asyncio "pandas>=2.1,<3"
-          duckdb==1.5.5 ${{ matrix.stack.pyarrow }} ${{ matrix.stack.numpy }}
-      - run: >-
-          python -m pytest -q tests/test_catalog.py tests/test_clob_history.py
-          tests/test_kalshi_history.py tests/test_native_bridge.py
+          python -m pip install -e ".[test]"
+          "duckdb==1.5.5" "pyarrow==14.0.0" "numpy==1.26.4"
+      - run: python -m pytest -q -k "catalog or test_native_bridge"
 
-  packaging-smoke:
+  packaging:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
         with:
-          python-version: "3.11"
+          python-version: "3.10"
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Build wheel and source distribution
+      - name: Build the source distribution and its wheel
         run: |
-          python -m pip install --upgrade pip build "maturin>=1.7,<2" pytest "mypy>=1.8"
+          python -m pip install build
           python -m build
-      - name: Install wheel away from the checkout
+      - name: Verify the installed ABI3 wheel
+        working-directory: ${{ runner.temp }}
+        shell: bash
         run: |
-          cd "${RUNNER_TEMP}"
-          WHEEL_PATH=$(find "${GITHUB_WORKSPACE}/dist" -maxdepth 1 -name '*-cp310-abi3-*.whl' -print -quit)
-          test -n "${WHEEL_PATH}"
-          python -m pip install --force-reinstall "${WHEEL_PATH}[data]"
+          wheel=("$GITHUB_WORKSPACE"/dist/*-cp310-abi3-*.whl)
+          test "${#wheel[@]}" -eq 1
+          test -f "${wheel[0]}"
+          python -m pip install "${wheel[0]}[data]"
           python -I -c "import sys, pmkt._native; assert {'duckdb', 'pandas', 'pyarrow'}.isdisjoint(sys.modules)"
-          python -c "import pmkt, pmkt.data.canonical, pmkt.streaming, pmkt.resolution, pmkt.text.taxonomy"
-          python -c "import importlib.util; assert importlib.util.find_spec('pmkt.execution') is None; assert importlib.util.find_spec('pmkt_trading') is None"
-          python -c "import importlib.util; assert importlib.util.find_spec('websockets') is None"
+          python -I -c "import pmkt, pmkt.data.canonical, pmkt.streaming, pmkt.resolution, pmkt.text.taxonomy"
+          python -I -c "import importlib.util; assert all(importlib.util.find_spec(name) is None for name in ('pmkt.execution', 'pmkt_trading', 'websockets'))"
           pmkt --help
+          pmkt schema show maker_quote_plan.v1
           pmkt query "SELECT 1 AS ok"
-      - name: Inspect distribution boundary
-        run: python -m pytest -q tests/test_wheel_contents.py

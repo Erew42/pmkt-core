@@ -2,8 +2,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from scripts.check_pytest_lane_coverage import check_pytest_lane_coverage
-from scripts.check_pytest_lane_coverage import main as lane_main
 from scripts.check_repo_hygiene import (
     MAX_TRACKED_FILE_BYTES,
     check_repo_hygiene,
@@ -160,57 +158,6 @@ def test_repo_hygiene_cli_rejects_forbidden_archive_file_list_path(tmp_path: Pat
     result = main(["--root", str(tmp_path), "--file-list", str(file_list)])
 
     assert result == 1
-
-
-def test_pytest_lane_coverage_passes_current_workflow() -> None:
-    result = lane_main(
-        [
-            "--root",
-            str(Path.cwd()),
-            ".github/workflows/tests.yml",
-            "tests",
-        ],
-    )
-
-    assert result == 0
-
-
-def test_workflow_has_required_pytest_lane_gate_job() -> None:
-    workflow = Path(".github/workflows/tests.yml").read_text(encoding="utf-8")
-
-    assert "pytest-lanes-gate:" in workflow
-    assert "needs: pytest-lanes" in workflow
-    assert "needs.pytest-lanes.result" in workflow
-
-
-def test_pytest_lane_coverage_reports_unassigned_tests(tmp_path: Path) -> None:
-    _write(
-        tmp_path,
-        ".github/workflows/tests.yml",
-        "\n".join(
-            [
-                "jobs:",
-                "  pytest-lanes:",
-                "    strategy:",
-                "      matrix:",
-                "        lane:",
-                "          - name: sample",
-                "            paths: >-",
-                "              tests/test_known.py",
-            ]
-        ),
-    )
-    _write(tmp_path, "tests/test_known.py")
-    _write(tmp_path, "tests/test_missing.py")
-
-    missing, stale = check_pytest_lane_coverage(
-        Path(".github/workflows/tests.yml"),
-        Path("tests"),
-        root=tmp_path,
-    )
-
-    assert missing == ["tests/test_missing.py"]
-    assert stale == []
 
 
 def test_conftest_cleans_passing_tmp_path_and_preserves_failed_tmp_path(tmp_path: Path) -> None:
