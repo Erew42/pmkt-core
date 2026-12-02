@@ -170,6 +170,22 @@ def _sealed_chunk(path: Path) -> SealedChunk:
     return SealedChunk(path, manifest)
 
 
+def _managed_final_valid(root: Path, chunks: list[SealedChunk] | tuple[SealedChunk, ...]) -> bool:
+    final_path = root / "FINAL.json"
+    if not final_path.is_file():
+        return False
+    try:
+        final = _object(final_path)
+    except RawCaptureError:
+        return False
+    return (
+        final.get("capture_format") == _MANAGED_CAPTURE_FORMAT
+        and final.get("partial") is False
+        and final.get("closed_chunk_count") == (_chunk_index(chunks[-1]) if chunks else 0)
+        and final.get("final_chunk_sha256") == (chunks[-1].manifest["sha256"] if chunks else None)
+    )
+
+
 def list_session_chunks(session: str | Path) -> SessionChunks:
     """List published pairs in numeric order, separately reporting incomplete files.
 
@@ -208,18 +224,10 @@ def list_session_chunks(session: str | Path) -> SessionChunks:
         # a final seal inventory before removing its durable open marker.
         try:
             final = _object(final_path)
-            final_valid = True
         except RawCaptureError:
             final = {}
-            final_valid = False
         is_managed_final = managed_session or final.get("capture_format") == _MANAGED_CAPTURE_FORMAT
-        if is_managed_final and (
-            not final_valid
-            or final.get("capture_format") != _MANAGED_CAPTURE_FORMAT
-            or final.get("partial") is not False
-            or final.get("closed_chunk_count") != (_chunk_index(chunks[-1]) if chunks else 0)
-            or final.get("final_chunk_sha256") != (chunks[-1].manifest["sha256"] if chunks else None)
-        ):
+        if is_managed_final and not _managed_final_valid(root, chunks):
             incomplete.append(final_path)
     elif managed_session:
         incomplete.append(root / "FINAL.json")
@@ -445,6 +453,7 @@ def inspect_session(session: str | Path) -> dict[str, Any]:
     local: Counter[str] = Counter()
     generations: set[int] = set()
     gaps: list[dict[str, Any]] = []
+    saw_managed = False
     for item in _read_session_chunks(discovery.chunks, verify=True):
         if isinstance(item, ChunkGap):
             gaps.append({
@@ -452,6 +461,8 @@ def inspect_session(session: str | Path) -> dict[str, Any]:
                 "next_chunk": item.next_chunk.name, "missing_frame_count": item.missing_frame_count,
             })
             continue
+        if isinstance(item, ManagedRawFrame):
+            saw_managed = True
         if first is None:
             first = item
         last = item
@@ -464,6 +475,9 @@ def inspect_session(session: str | Path) -> dict[str, Any]:
     compressed_bytes = sum(c.manifest["size_bytes"] for c in discovery.chunks)
     if compressed_bytes >= 2**64:
         raise RawCaptureError("session byte count overflow")
+    incomplete_files = [p.name for p in discovery.incomplete]
+    if saw_managed and not _managed_final_valid(Path(session), discovery.chunks) and "FINAL.json" not in incomplete_files:
+        incomplete_files = sorted([*incomplete_files, "FINAL.json"])
     return {
         "session": str(Path(session)), "verified_present_chunks": True,
         "sealed_chunk_count": len(discovery.chunks), "compressed_bytes": compressed_bytes,
@@ -474,7 +488,7 @@ def inspect_session(session: str | Path) -> dict[str, Any]:
         "connection_generations": sorted(generations),
         "frame_type_counts": dict(kinds), "direction_counts": dict(directions),
         "local_event_counts": dict(local),
-        "incomplete_files": [p.name for p in discovery.incomplete],
+        "incomplete_files": incomplete_files,
         "chunk_gaps": gaps,
         "missing_chunk_count": sum(g["last_missing"] - g["first_missing"] + 1 for g in gaps),
         "missing_recorded_frame_count": sum(g["missing_frame_count"] for g in gaps),

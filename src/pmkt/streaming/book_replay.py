@@ -23,6 +23,7 @@ from pmkt.streaming.raw_reader import (
     _LOSS_EVENTS,
     _MANAGED_CAPTURE_FORMAT,
     _field,
+    _managed_final_valid,
     _object,
     _read_session_chunks,
     _utc_from_ns,
@@ -178,8 +179,14 @@ class RawCaptureReplay:
                         raise RawCaptureError(f"{path}: {key} mismatch")
                 if "instruments" in provenance:
                     self._shards["0"] = _Shard(_instruments(provenance["instruments"], path))
-            yield from _read_session_chunks(discovery.chunks, verify=True)
-        if discovery.incomplete:
+            saw_managed = self._managed
+            for item in _read_session_chunks(discovery.chunks, verify=True):
+                if isinstance(item, ManagedRawFrame):
+                    saw_managed = True
+                yield item
+        else:
+            saw_managed = self._managed
+        if discovery.incomplete or (saw_managed and not _managed_final_valid(root, discovery.chunks)):
             yield ReplayGap("incomplete_session")
 
     def _gap(self, reason: str, shard_id: str | None = None) -> ReplayGap:

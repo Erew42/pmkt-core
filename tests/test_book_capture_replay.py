@@ -433,6 +433,13 @@ async def test_managed_missing_or_truncated_final_and_duplicate_envelope_keys(tm
     assert _inspect(managed)[0] == 3
     (managed / "FINAL.json").unlink()
     assert _inspect(managed)[0] == 3
+    # Even when PROVENANCE.json is also absent, verified ManagedRawFrame envelopes require valid FINAL.json.
+    (managed / "PROVENANCE.json").unlink()
+    assert _inspect(managed)[0] == 3
+    assert ReplayGap("incomplete_session") in list(RawCaptureReplay(managed))
+    (managed / "FINAL.json").write_text("{broken", encoding="utf-8")
+    assert _inspect(managed)[0] == 3
+    assert ReplayGap("incomplete_session") in list(RawCaptureReplay(managed))
 
     dup = tmp_path / "dup"
     dup.mkdir()
