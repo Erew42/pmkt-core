@@ -33,10 +33,7 @@ from __future__ import annotations
 import asyncio
 import time
 from dataclasses import dataclass
-from typing import Any, AsyncIterator, Awaitable, Callable, Generic, TypeVar
-
-
-_Frame = TypeVar("_Frame")
+from typing import Any, AsyncIterator, Awaitable, Callable
 
 
 async def _wire_frames(ws: Any) -> AsyncIterator[bytes]:
@@ -54,35 +51,6 @@ async def _wire_frames(ws: Any) -> AsyncIterator[bytes]:
     else:
         async for frame in ws:
             yield frame.encode("utf-8") if isinstance(frame, str) else frame
-
-
-class WebSocketMessagePump(Generic[_Frame]):
-    """Keep one receive alive across timer wakes; cancel it before iterator close."""
-
-    def __init__(self, iterator: AsyncIterator[_Frame]) -> None:
-        self.iterator = iterator
-        self.pending: asyncio.Future[_Frame] | None = None
-
-    async def wait(self, timeout: float) -> bool:
-        if self.pending is None:
-            self.pending = asyncio.ensure_future(anext(self.iterator))
-        done, _ = await asyncio.wait({self.pending}, timeout=max(0.0, timeout))
-        return self.pending in done
-
-    def pop(self) -> _Frame:
-        if self.pending is None:
-            raise RuntimeError("no pending receive")
-        pending, self.pending = self.pending, None
-        return pending.result()
-
-    async def close(self) -> None:
-        if self.pending is not None:
-            self.pending.cancel()
-            await asyncio.gather(self.pending, return_exceptions=True)
-            self.pending = None
-        close = getattr(self.iterator, "aclose", None)
-        if close is not None:
-            await close()
 
 
 class WebSocketDeadlineExceeded(ConnectionError):

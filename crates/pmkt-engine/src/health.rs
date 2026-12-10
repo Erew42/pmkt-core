@@ -1,6 +1,4 @@
 //! State and deadlines are driven exclusively by caller-provided monotonic nanoseconds.
-use crate::decimal::ScaledDecimal as D;
-use crate::wire::Change;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Ordered by published spelling. This is the vocabulary for book evidence.
@@ -100,99 +98,6 @@ impl Sequences {
 }
 
 pub const CORRECTIVE_DELTA_GRACE_NS: u64 = 250_000_000;
-pub const MAX_CORRECTIVE_FOLLOWUP_MESSAGES: u64 = 16;
-
-#[derive(Debug)]
-struct Candidate {
-    timestamp: String,
-    hash: String,
-    count: u64,
-    deadline: Option<u64>,
-}
-
-/// Recorder's narrow exception for two complementary updates with one venue hash.
-/// Grace starts when recovery is first considered, after any synchronous writes.
-#[derive(Default, Debug)]
-pub struct ComplementaryRecovery {
-    pending: BTreeMap<String, Candidate>,
-}
-impl ComplementaryRecovery {
-    pub(crate) fn observe(
-        &mut self,
-        book: &crate::book::Book,
-        previously_intact: bool,
-        change: Option<&Change>,
-        snapshot: bool,
-        count: u64,
-    ) {
-        let instrument = book.instrument();
-        if book.integrity() == Integrity::Intact || snapshot {
-            self.pending.remove(instrument);
-        }
-        let Some(change) = change else { return };
-        let timestamp = change.parent_timestamp.as_deref().unwrap_or("");
-        let hash = change.hash.as_deref().unwrap_or("");
-        let locked_only =
-            book.flags().len() == 1 && book.flags().contains(&QualityFlag::CrossedBook);
-        if self
-            .pending
-            .get(instrument)
-            .is_some_and(|p| p.timestamp != timestamp || p.hash != hash || !locked_only)
-        {
-            self.pending.remove(instrument);
-        }
-        if previously_intact
-            && locked_only
-            && change.corrective_side
-            && !hash.is_empty()
-            && !timestamp.is_empty()
-            && change.price.is_some()
-            && book.best_native_bid() == change.price
-            && change
-                .reported_bid
-                .zip(change.reported_ask)
-                .is_some_and(|(bid, ask)| bid < ask)
-            && change.size.is_some_and(|v| v > D::ZERO)
-        {
-            self.pending
-                .entry(instrument.to_owned())
-                .or_insert_with(|| Candidate {
-                    timestamp: timestamp.into(),
-                    hash: hash.into(),
-                    count,
-                    deadline: None,
-                });
-        }
-    }
-    pub fn defer(&mut self, instrument: &str, count: u64, now_ns: u64) -> bool {
-        let Some(p) = self.pending.get_mut(instrument) else {
-            return false;
-        };
-        p.deadline
-            .get_or_insert_with(|| now_ns.saturating_add(CORRECTIVE_DELTA_GRACE_NS));
-        if Self::expired(p, count, now_ns) {
-            self.pending.remove(instrument);
-            false
-        } else {
-            true
-        }
-    }
-    fn expired(p: &Candidate, count: u64, now_ns: u64) -> bool {
-        p.deadline.is_some_and(|deadline| now_ns >= deadline)
-            || count.saturating_sub(p.count) >= MAX_CORRECTIVE_FOLLOWUP_MESSAGES
-    }
-    pub fn due(&self, count: u64, now_ns: u64) -> bool {
-        self.pending
-            .values()
-            .any(|p| Self::expired(p, count, now_ns))
-    }
-    pub fn next_deadline_ns(&self) -> Option<u64> {
-        self.pending.values().filter_map(|p| p.deadline).min()
-    }
-    pub(crate) fn forget(&mut self, instrument: &str) {
-        self.pending.remove(instrument);
-    }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RecoveryReason {

@@ -31,7 +31,10 @@ from pmkt.resolution.models import (
     STATE_OPEN,
     STATE_UNAVAILABLE,
     SourceObservation,
+    _first,
     _sanitized_error_message,
+    _snapshot_mapping,
+    _text,
     utc_now_iso,
 )
 
@@ -55,31 +58,6 @@ class _PreparedPolymarketResolution:
     snapshot: dict[str, Any]
     market_key: str
     condition_id: str | None
-
-
-def _mapping(payload: Mapping[str, Any] | Any | None) -> dict[str, Any]:
-    if payload is None:
-        return {}
-    if isinstance(payload, Mapping):
-        return dict(payload)
-    if hasattr(payload, "to_dict"):
-        result = payload.to_dict()
-        return result if isinstance(result, dict) else {}
-    return {}
-
-
-def _snapshot_mapping(snapshot: Mapping[str, Any] | Any | None) -> dict[str, Any]:
-    if snapshot is None:
-        return {}
-    if isinstance(snapshot, Mapping):
-        return dict(snapshot)
-    to_dict = getattr(snapshot, "to_dict", None)
-    if not callable(to_dict):
-        raise TypeError("snapshot must be a mapping or expose to_dict()")
-    result = to_dict()
-    if not isinstance(result, Mapping):
-        raise TypeError("snapshot.to_dict() must return a mapping")
-    return dict(result)
 
 
 def _evidence_mapping(payload: object, *, source: str) -> dict[str, Any]:
@@ -181,29 +159,6 @@ def _validate_typed_identity(
                     f"match PolymarketMarketRef enrichment {expected_condition!r}",
                     caller_input=caller_input,
                 )
-
-
-def _first(payload: Mapping[str, Any], *keys: str) -> Any:
-    for key in keys:
-        if key not in payload:
-            continue
-        value = payload.get(key)
-        if value is None:
-            continue
-        if isinstance(value, str) and value == "":
-            continue
-        try:
-            if value != value:
-                continue
-        except (TypeError, ValueError):
-            pass
-        return value
-    return None
-
-
-def _text(payload: Mapping[str, Any], *keys: str) -> str | None:
-    value = _first(payload, *keys)
-    return None if value is None else str(value)
 
 
 def _parse_array(value: Any) -> list[Any]:

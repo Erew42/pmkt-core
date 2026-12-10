@@ -92,21 +92,6 @@ fn late_correction_latches_but_in_window_managed_correction_restores_book() {
     }
 }
 #[test]
-fn recorder_grace_starts_at_decision_and_bounds_unrelated_messages() {
-    let mut books = VenueBooks::new(BookMode::Polymarket, ["X"]);
-    apply(&mut books, Venue::Polymarket, snapshot(), 1);
-    apply(&mut books, Venue::Polymarket, delta("BUY", "0.5", "2"), 2);
-    assert_eq!(books.complementary.next_deadline_ns(), None);
-    assert!(books.complementary.defer("X", 2, 4_000_000_000));
-    assert!(!books.complementary.due(17, 4_000_000_000 + GRACE - 1));
-    assert!(books.complementary.due(18, 4_000_000_001));
-    assert!(books.complementary.due(2, 4_000_000_000 + GRACE));
-    let mut wrong = delta("BUY", "0.5", "2");
-    wrong["price_changes"][0]["hash"] = json!("different");
-    apply(&mut books, Venue::Polymarket, wrong, 3);
-    assert!(!books.complementary.defer("X", 3, 9_000_000_000));
-}
-#[test]
 fn recovery_send_barrier_and_generation_guard() {
     let mut f = poly_feed();
     let mut bad = snapshot();

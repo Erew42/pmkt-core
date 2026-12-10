@@ -2,7 +2,7 @@
 use crate::{
     Venue,
     decimal::ScaledDecimal as D,
-    health::{ComplementaryRecovery, Flags, Integrity, QualityFlag as F, Sequences},
+    health::{Flags, Integrity, QualityFlag as F, Sequences},
     wire::*,
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -45,12 +45,6 @@ impl BookMode {
             Self::Kalshi { .. } => Venue::Kalshi,
         }
     }
-}
-/// A venue-ordered merge has already checked continuity in source receive order.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SequenceCheck {
-    Connection,
-    SourceCoverage,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Quote {
@@ -134,7 +128,7 @@ impl Book {
     }
 
     pub fn apply_update(&mut self, update: &Update) {
-        self.apply(update, SequenceCheck::Connection);
+        self.apply(update);
     }
     pub fn instrument(&self) -> &str {
         &self.instrument
@@ -276,15 +270,11 @@ impl Book {
             self.integrity = Integrity::Impaired;
         }
     }
-    fn apply_sequence(&mut self, s: Sequence, check: SequenceCheck) {
+    fn apply_sequence(&mut self, s: Sequence) {
         let (Some(sid), Some(seq)) = (s.sid, s.seq) else {
             self.flags.insert(F::MissingSequence);
             return;
         };
-        if check == SequenceCheck::SourceCoverage {
-            self.sequence = s;
-            return;
-        }
         if self.sequence.sid.get_or_insert(sid) != &sid {
             self.flags.insert(F::SidChanged);
         }
@@ -299,9 +289,9 @@ impl Book {
             Side::Second => &mut self.second,
         }
     }
-    fn apply(&mut self, update: &Update, check: SequenceCheck) {
+    fn apply(&mut self, update: &Update) {
         if matches!(update.action, Action::Tick(_)) {
-            self.observe(&update.action, None, check, None);
+            self.observe(&update.action, None, None);
             return;
         }
         if let Some(m) = &update.market {
@@ -312,7 +302,7 @@ impl Book {
             .action
             .relative_level()
             .and_then(|(side, p)| self.side_mut(side).get(&p).copied());
-        let edit = self.observe(&update.action, update.sequence, check, prior);
+        let edit = self.observe(&update.action, update.sequence, prior);
         if let Action::Snapshot(s) = &update.action {
             self.first.clone_from(&s.first.levels);
             self.second.clone_from(&s.second.levels);
@@ -337,14 +327,13 @@ impl Book {
         sequence: Option<Sequence>,
         prior: Option<D>,
     ) -> Option<(Side, D, Option<D>)> {
-        self.observe(action, sequence, SequenceCheck::Connection, prior)
+        self.observe(action, sequence, prior)
     }
 
     fn observe(
         &mut self,
         action: &Action,
         sequence: Option<Sequence>,
-        check: SequenceCheck,
         prior: Option<D>,
     ) -> Option<(Side, D, Option<D>)> {
         if action.is_snapshot() {
@@ -357,7 +346,7 @@ impl Book {
             self.flags.insert(F::DeltaBeforeSnapshot);
         }
         if let Some(s) = sequence {
-            self.apply_sequence(s, check);
+            self.apply_sequence(s);
         }
         for (field, target) in action
             .constraints()
@@ -459,7 +448,6 @@ pub struct VenueBooks {
     conflicts: BTreeSet<String>,
     resolved: BTreeSet<String>,
     sequences: Sequences,
-    pub complementary: ComplementaryRecovery,
 }
 impl VenueBooks {
     pub fn new(mode: BookMode, instruments: impl IntoIterator<Item = impl Into<String>>) -> Self {
@@ -471,7 +459,6 @@ impl VenueBooks {
             conflicts: BTreeSet::new(),
             resolved: BTreeSet::new(),
             sequences: Sequences::default(),
-            complementary: ComplementaryRecovery::default(),
         };
         for id in instruments {
             books.subscribe(id.into());
@@ -512,20 +499,9 @@ impl VenueBooks {
         if let Some(book) = self.books.get_mut(id) {
             *book = Book::new(self.mode, id);
         }
-        self.complementary.forget(id);
     }
     pub fn reset(&mut self) {
         self.clear_connection(true);
-    }
-    /// After publishing the current observation, ask whether the recorder needs
-    /// fresh baselines. Check complementary.due before applying later messages.
-    pub fn recovery_due(&mut self, count: u64, now_ns: u64) -> bool {
-        self.books.iter().any(|(id, b)| {
-            self.conflicts.contains(id)
-                || (b.integrity() == Integrity::Impaired
-                    && (self.mode != BookMode::Polymarket
-                        || !self.complementary.defer(id, count, now_ns)))
-        }) || self.complementary.due(count, now_ns)
     }
     pub(crate) fn new_generation(&mut self) {
         self.clear_connection(false);
@@ -544,7 +520,6 @@ impl VenueBooks {
             };
         }
         self.sequences.clear();
-        self.complementary = ComplementaryRecovery::default();
     }
 
     /// Apply one decoded message atomically at its batch position. A price_change may
@@ -552,20 +527,11 @@ impl VenueBooks {
     pub fn apply(
         &mut self,
         message: &serde_json::Value,
-        count: u64,
+        _count: u64,
     ) -> crate::Result<Vec<Touched>> {
-        Ok(self.apply_event(
-            decode(self.mode.venue(), message)?,
-            count,
-            SequenceCheck::Connection,
-        ))
+        Ok(self.apply_event(decode(self.mode.venue(), message)?))
     }
-    pub(crate) fn apply_event(
-        &mut self,
-        event: Event,
-        count: u64,
-        check: SequenceCheck,
-    ) -> Vec<Touched> {
+    pub(crate) fn apply_event(&mut self, event: Event) -> Vec<Touched> {
         let updates = match event {
             Event::Books(updates) => updates,
             Event::Lifecycle {
@@ -614,9 +580,7 @@ impl VenueBooks {
             });
             *last = u;
             if let Some(s) = u.sequence
-                && (s.sid.zip(s.seq).is_none_or(|(sid, seq)| {
-                    check == SequenceCheck::Connection && self.sequences.gap(sid, seq)
-                }))
+                && (s.sid.zip(s.seq).is_none_or(|(sid, seq)| self.sequences.gap(sid, seq)))
             {
                 gap = Some(s.sid);
             }
@@ -637,7 +601,6 @@ impl VenueBooks {
                 book.market = Some(known.clone());
                 book.fault(F::MarketIdentityChanged);
                 self.conflicts.insert(id.clone());
-                self.complementary.forget(id);
                 continue;
             }
             if let Some(m) = &u.market {
@@ -648,7 +611,7 @@ impl VenueBooks {
             if matches!(u.action, Action::Lifecycle { resolved: true }) {
                 self.resolved.insert(id.clone());
             }
-            book.apply(u, check);
+            book.apply(u);
             if u.action.is_snapshot() && book.integrity() == Integrity::Intact {
                 self.conflicts.remove(id);
             }
@@ -662,23 +625,13 @@ impl VenueBooks {
         let mut touched: Vec<_> = order
             .into_iter()
             .map(|id| {
-                let (previous, last, identity) = affected[&id];
-                let (kind, change) = match &last.action {
-                    Action::Snapshot(_) => (UpdateKind::Snapshot, None),
-                    Action::Absolute(c) => (UpdateKind::Delta, Some(c)),
-                    Action::Relative { .. } => (UpdateKind::Delta, None),
-                    Action::Tick(_) => (UpdateKind::Metadata, None),
-                    Action::Lifecycle { .. } => (UpdateKind::Lifecycle, None),
+                let (_, last, identity) = affected[&id];
+                let kind = match &last.action {
+                    Action::Snapshot(_) => UpdateKind::Snapshot,
+                    Action::Absolute(_) | Action::Relative { .. } => UpdateKind::Delta,
+                    Action::Tick(_) => UpdateKind::Metadata,
+                    Action::Lifecycle { .. } => UpdateKind::Lifecycle,
                 };
-                if self.mode == BookMode::Polymarket && kind != UpdateKind::Metadata {
-                    self.complementary.observe(
-                        &self.books[&id],
-                        previous,
-                        change,
-                        kind == UpdateKind::Snapshot,
-                        count,
-                    );
-                }
                 Touched {
                     identity,
                     instrument: id,

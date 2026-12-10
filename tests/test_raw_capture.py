@@ -816,17 +816,29 @@ async def test_offline_connector_retries_until_deadline(tmp_path, monkeypatch):
 
 @requires_posix_capture
 @pytest.mark.asyncio
+@pytest.mark.parametrize("stay_critical", [False, True])
 async def test_disk_critical_pauses_then_resumes_with_fresh_generation(
-    tmp_path, monkeypatch, caplog
+    tmp_path, monkeypatch, caplog, stay_critical
 ):
     caplog.set_level(logging.INFO, logger=rr.__name__)
     handlers = capture_signals(monkeypatch)
-    readings = iter([10 * rr.GiB] * 3 + [100 * rr.MiB] * 4 + [rr.GiB] * 4)
+    readings = (
+        iter([10 * rr.GiB] * 3 + [100 * rr.MiB] * 6)
+        if stay_critical
+        else iter([10 * rr.GiB] * 3 + [100 * rr.MiB] * 4 + [rr.GiB] * 4)
+    )
     connections = []
+    critical_ticks = 0
 
     def free_bytes():
-        free = next(readings, 10 * rr.GiB)
-        if len(connections) >= 2 and free == 10 * rr.GiB:
+        nonlocal critical_ticks
+        free = next(readings, 100 * rr.MiB if stay_critical else 10 * rr.GiB)
+        if stay_critical:
+            if free == 100 * rr.MiB:
+                critical_ticks += 1
+                if critical_ticks >= 5:
+                    handlers[signal.SIGTERM]()
+        elif len(connections) >= 2 and free == 10 * rr.GiB:
             handlers[signal.SIGTERM]()
         return free
 
@@ -856,10 +868,13 @@ async def test_disk_critical_pauses_then_resumes_with_fresh_generation(
     got = frames(session)
     gaps = [f for f in got if f["frame_type"] == "disk_pause_gap"]
     assert len(gaps) == 1 and json.loads(gaps[0]["payload_raw"])["dropped_frames"] > 0
+    final = json.loads((session / "FINAL.json").read_text())
+    if stay_critical:
+        assert final["dropped_frames_total"] > 0 and final["disk"] == "critical"
+        return
     assert (
         max(f["connection_generation"] for f in got) > gaps[0]["connection_generation"]
     )
-    final = json.loads((session / "FINAL.json").read_text())
     assert final["dropped_frames_total"] > 0 and final["disk"] == "ok"
     disk_logs = [
         r
@@ -904,7 +919,12 @@ async def test_custom_disk_thresholds_warn_or_pause_writes(
     [session] = root.iterdir()
     final = json.loads((session / "FINAL.json").read_text())
     assert final["disk"] == disk and final["dropped_frames_total"] == dropped
-    assert len(frames(session)) == 2 - dropped
+    got = frames(session)
+    if dropped:
+        assert [f["frame_type"] for f in got] == ["disk_pause_gap"]
+        assert json.loads(got[0]["payload_raw"])["dropped_frames"] == dropped
+    else:
+        assert len(got) == 2
 
 
 @requires_posix_capture

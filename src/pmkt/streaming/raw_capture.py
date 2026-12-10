@@ -1269,7 +1269,7 @@ async def capture_raw_ws(
                         os.fsync(writer.file.fileno())
                         writer.file.close()  # Keep .part on fatal error as incomplete evidence.
                 else:
-                    writer.paused = False
+                    writer.resume(tracker.generation)
                     writer.seal(reason)
             except (OSError, ValueError) as exc:
                 reason = "partial_seal_" + type(exc).__name__

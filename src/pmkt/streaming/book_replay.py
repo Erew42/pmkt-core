@@ -316,8 +316,6 @@ class RawCaptureReplay:
                 shard.in_flight_requests.difference_update(ids)
                 feed.finish_requests(generation, ids, now)
             elif frame.direction == "received" and kind in {"text", "binary_base64"}:
-                if kind == "binary_base64" and not managed:
-                    return None
                 wire = (base64.b64decode(frame.payload_raw, validate=True)
                         if kind == "binary_base64" else frame.payload_raw.encode("utf-8"))
                 self._ingest(shard_id, shard, feed, wire)

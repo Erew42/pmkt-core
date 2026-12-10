@@ -18,7 +18,7 @@ from pmkt._observations import (
 )
 from pmkt.runtime import OperationExpiry
 from pmkt.errors import InvalidDataError, OperationTimeoutError
-from pmkt.records import RequestObservation, RequestOutcome
+from pmkt.records import DataIssue, DataScope, RequestObservation, RequestOutcome
 
 
 class VenueRequests:
@@ -136,3 +136,46 @@ class VenueRequests:
             if record_observation is not None:
                 record_observation(observation)
         return data, observation
+
+
+def _combined_data_scope(
+    observations: Sequence[RequestObservation], fallback: DataScope
+) -> DataScope:
+    scopes = {observation.data_scope for observation in observations}
+    if not scopes:
+        return fallback
+    if len(scopes) == 1:
+        return next(iter(scopes))
+    return "unknown"
+
+
+def _aggregate_issues(issues: Sequence[DataIssue]) -> tuple[DataIssue, ...]:
+    grouped: dict[tuple[str, str], list[DataIssue]] = {}
+    for issue in issues:
+        grouped.setdefault((issue.code, issue.severity), []).append(issue)
+    result: list[DataIssue] = []
+    for (code, severity), values in grouped.items():
+        examples: list[str] = []
+        for value in values:
+            for example in value.examples:
+                located = "; ".join(
+                    part
+                    for part in (
+                        f"request_id={value.request_id}" if value.request_id else "",
+                        value.row_locator or "",
+                        f"field={value.field_locator}" if value.field_locator else "",
+                        example,
+                    )
+                    if part
+                )[:512]
+                if len(examples) < 20 and located not in examples:
+                    examples.append(located)
+        result.append(
+            DataIssue(
+                code=code,
+                severity=severity,  # type: ignore[arg-type]
+                occurrence_count=sum(value.occurrence_count for value in values),
+                examples=tuple(examples),
+            )
+        )
+    return tuple(result)
