@@ -580,7 +580,10 @@ impl VenueBooks {
             });
             *last = u;
             if let Some(s) = u.sequence
-                && (s.sid.zip(s.seq).is_none_or(|(sid, seq)| self.sequences.gap(sid, seq)))
+                && (s
+                    .sid
+                    .zip(s.seq)
+                    .is_none_or(|(sid, seq)| self.sequences.gap(sid, seq)))
             {
                 gap = Some(s.sid);
             }
