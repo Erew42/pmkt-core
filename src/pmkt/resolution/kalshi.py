@@ -33,7 +33,10 @@ from pmkt.resolution.models import (
     STATE_PROVISIONAL,
     STATE_UNAVAILABLE,
     SourceObservation,
+    _mapping,
     _sanitized_error_message,
+    _snapshot_mapping,
+    _text,
     error_record,
     utc_now_iso,
 )
@@ -57,31 +60,6 @@ class _PreparedKalshiResolution:
     typed_ref: KalshiMarketRef
     snapshot: dict[str, Any]
     has_snapshot: bool
-
-
-def _mapping(payload: Mapping[str, Any] | Any | None) -> dict[str, Any]:
-    if payload is None:
-        return {}
-    if isinstance(payload, Mapping):
-        return dict(payload)
-    if hasattr(payload, "to_dict"):
-        result = payload.to_dict()
-        return result if isinstance(result, dict) else {}
-    return {}
-
-
-def _snapshot_mapping(snapshot: Mapping[str, Any] | Any | None) -> dict[str, Any]:
-    if snapshot is None:
-        return {}
-    if isinstance(snapshot, Mapping):
-        return dict(snapshot)
-    to_dict = getattr(snapshot, "to_dict", None)
-    if not callable(to_dict):
-        raise TypeError("snapshot must be a mapping or expose to_dict()")
-    result = to_dict()
-    if not isinstance(result, Mapping):
-        raise TypeError("snapshot.to_dict() must return a mapping")
-    return dict(result)
 
 
 def _evidence_mapping(payload: object, *, source: str) -> dict[str, Any]:
@@ -166,29 +144,6 @@ def _validate_typed_identity(
                     f"KalshiMarketRef enrichment {market.series_ticker!r}",
                     caller_input=caller_input,
                 )
-
-
-def _first(payload: Mapping[str, Any], *keys: str) -> Any:
-    for key in keys:
-        if key not in payload:
-            continue
-        value = payload.get(key)
-        if value is None:
-            continue
-        if isinstance(value, str) and value == "":
-            continue
-        try:
-            if value != value:
-                continue
-        except (TypeError, ValueError):
-            pass
-        return value
-    return None
-
-
-def _text(payload: Mapping[str, Any], *keys: str) -> str | None:
-    value = _first(payload, *keys)
-    return None if value is None else str(value)
 
 
 def _status(payload: Mapping[str, Any]) -> str | None:

@@ -1,7 +1,7 @@
 //! Synchronous shard state for a transport owned by the caller.
 use crate::{
     Error, Result, Venue,
-    book::{Book, BookMode, IdentityEvidence, SequenceCheck, Touched, UpdateKind, VenueBooks},
+    book::{Book, BookMode, IdentityEvidence, Touched, UpdateKind, VenueBooks},
     decimal::ScaledDecimal,
     health::{
         CORRECTIVE_DELTA_GRACE_NS, Flags, Integrity, QualityFlag as F, Recovery, RecoveryReason,
@@ -467,10 +467,7 @@ impl ShardFeed {
                     _ => continue,
                 }
             }
-            for item in self
-                .books
-                .apply_event(event, self.count, SequenceCheck::Connection)
-            {
+            for item in self.books.apply_event(event) {
                 self.observe(&item, now);
                 observations.push(project(self, item.instrument)?);
             }

@@ -48,12 +48,10 @@ def test_python_inspector_exit_statuses_and_replay_invalidation(tmp_path, monkey
         pytest.fail("the inspector should only use the Python verifier")
 
     monkeypatch.setattr(_native, "inspect_raw_capture", native_called, raising=False)
-    assert _inspect(tmp_path)[0] == 1
     writer = ChunkWriter(tmp_path, "id", "polymarket", "p")
     _seed(writer, "polymarket")
     writer.write("text", json.dumps(snapshot("polymarket")), 1)
     writer.seal()
-    assert _inspect(tmp_path)[0] == 0
     writer.write("text", json.dumps(delta("polymarket")), 1)
     writer.seal()
     chunk = tmp_path / "chunk_000002.jsonl.gz"

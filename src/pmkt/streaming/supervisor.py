@@ -1495,14 +1495,14 @@ def _selected_shards(
                 subscribed_instruments=tuple(selected),
             )
         ]
-    selected_set = set(selected)
+    ranks = {instrument: index for index, instrument in enumerate(selected)}
     grouped: dict[str, list[dict[str, Any]]] = {}
     planned: set[str] = set()
     for entry in entries:
         if not isinstance(entry, dict):
             continue
         instrument = str(entry.get(id_key) or "").strip()
-        if not instrument or instrument not in selected_set:
+        if not instrument or instrument not in ranks:
             continue
         planned.add(instrument)
         grouped.setdefault(str(entry.get("shard_id") or default_shard_id), []).append(
@@ -1521,11 +1521,7 @@ def _selected_shards(
                 str(entry.get(id_key))
                 for entry in sorted(
                     items,
-                    key=lambda item: (
-                        selected.index(str(item.get(id_key)))
-                        if str(item.get(id_key)) in selected
-                        else len(selected)
-                    ),
+                    key=lambda item: ranks.get(str(item.get(id_key)), len(selected)),
                 )
                 if entry.get(id_key) is not None
             ),

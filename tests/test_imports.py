@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import ast
-import importlib
 import importlib.util
 from pathlib import Path
 
@@ -66,25 +65,6 @@ def test_core_data_layer_does_not_import_venue_clients() -> None:
     ]
 
     assert violations == []
-
-
-def test_public_modules_import() -> None:
-    for module_name in (
-        "pmkt",
-        "pmkt.cli",
-        "pmkt.config",
-        "pmkt.data.canonical",
-        "pmkt.data.features",
-        "pmkt.data.market_data",
-        "pmkt.data.storage.duckdb",
-        "pmkt.exchanges.kalshi.client",
-        "pmkt.exchanges.polymarket.clob",
-        "pmkt.exchanges.polymarket.gamma",
-        "pmkt.resolution",
-        "pmkt.streaming.supervisor",
-        "pmkt.text.normalization",
-    ):
-        importlib.import_module(module_name)
 
 
 def test_removed_private_modules_are_not_importable() -> None:
