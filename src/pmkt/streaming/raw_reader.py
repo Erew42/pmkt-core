@@ -308,12 +308,10 @@ def _read_chunk(chunk: SealedChunk, *, verify: bool) -> Iterator[RawFrame]:
                         raise RawCaptureError(f"{path}: {key} mismatch")
                 compressed.seek(0)
             with gzip.open(compressed, "rt", encoding="utf-8") as source:
+                decoder = json.JSONDecoder(object_pairs_hook=_reject_duplicate_keys)
                 for line_number, line in enumerate(source, 1):
                     try:
-                        frame = _frame(
-                            json.loads(line, object_pairs_hook=_reject_duplicate_keys),
-                            path,
-                        )
+                        frame = _frame(decoder.decode(line), path)
                     except (ValueError, TypeError, RecursionError) as exc:
                         raise RawCaptureError(
                             f"{path}: line {line_number}: {exc}"

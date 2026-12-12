@@ -259,9 +259,11 @@ class RawCaptureReplay:
         if shard_id is None:
             return self._gap(kind)
         managed = self._managed or (isinstance(frame, ManagedRawFrame) and not self._legacy)
-        if self._legacy and shard_id not in self._shards:
-            raise RawCaptureError(f"{self.session}: unknown legacy shard {shard_id!r}")
-        shard = self._shards.setdefault(shard_id, _Shard())
+        shard = self._shards.get(shard_id)
+        if shard is None:
+            if self._legacy:
+                raise RawCaptureError(f"{self.session}: unknown legacy shard {shard_id!r}")
+            shard = self._shards[shard_id] = _Shard()
         generation, now = frame.connection_generation, frame.received_monotonic_ns
         if generation < shard.generation:
             return self._gap("stale_generation", shard_id)
