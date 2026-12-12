@@ -221,6 +221,7 @@ def _resolution_row(
     resolver_version: str | None = RESOLVER_VERSION,
     canonical_source: str = "test",
     payouts_json: str = "[]",
+    observed_at_utc: str = "2026-01-01T00:00:00+00:00",
 ) -> dict[str, Any]:
     return market_resolution_row(
         platform=platform,
@@ -234,7 +235,7 @@ def _resolution_row(
         winner=result if state == STATE_FINAL else None,
         payouts_json=payouts_json,
         source_observations_json="[]",
-        observed_at_utc="2026-01-01T00:00:00+00:00",
+        observed_at_utc=observed_at_utc,
         resolver_version=resolver_version,
     )
 
@@ -312,6 +313,16 @@ async def test_cache_reuse_is_universe_and_resolver_version_aware(
                 market_key="pm-keep",
                 result="yes",
                 resolver_version="market_resolution_resolver.v2",
+            ),
+            # A later file row is older, and a newer v1 result is unsafe to reuse.
+            _resolution_row(
+                platform="polymarket", market_key="pm-keep", result="no",
+                observed_at_utc="2025-12-31T00:00:00+00:00",
+            ),
+            _resolution_row(
+                platform="polymarket", market_key="pm-keep", result="no",
+                resolver_version="market_resolution_resolver.v1",
+                observed_at_utc="2026-01-02T00:00:00+00:00",
             ),
             _resolution_row(platform="polymarket", market_key="pm-out", result="yes"),
             _resolution_row(platform="polymarket", market_key="pm-v3", result="no"),
@@ -514,12 +525,18 @@ async def test_cache_migrates_unsafe_v1_conflicting_canonical_to_inconsistent(
     _write_existing(
         output_dir,
         [
+            # Only the newer legacy observation conflicts with the fresh result.
+            _resolution_row(
+                platform="kalshi", market_key="KXCONFLICT", result="no",
+                resolver_version="market_resolution_resolver.v1",
+                observed_at_utc="2025-12-31T00:00:00+00:00",
+            ),
             _resolution_row(
                 platform="kalshi",
                 market_key="KXCONFLICT",
                 result="yes",
                 resolver_version="market_resolution_resolver.v1",
-            )
+            ),
         ],
     )
 
@@ -911,9 +928,11 @@ async def test_cache_refresh_with_missing_gamma_labels(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("with_legacy", [False, True], ids=["current", "current-and-v1"])
 async def test_cache_refresh_carries_current_final_over_weak_downgrade(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    with_legacy: bool,
 ) -> None:
     retained_payouts = '[{"outcome":"yes","payout":"1"},{"outcome":"no","payout":"0"}]'
     polymarket_path = tmp_path / "polymarket.parquet"
@@ -931,19 +950,26 @@ async def test_cache_refresh_carries_current_final_over_weak_downgrade(
             }
         ],
     )
-    _write_existing(
-        output_dir,
-        [
+    saved = [
+        _resolution_row(
+            platform="kalshi",
+            market_key="KXFINAL",
+            result="yes",
+            resolver_version="market_resolution_resolver.v2",
+            canonical_source="kalshi_rest",
+            payouts_json=retained_payouts,
+        )
+    ]
+    if with_legacy:
+        # A newer v1 observation cannot undo the selected v2 payout.
+        saved.append(
             _resolution_row(
-                platform="kalshi",
-                market_key="KXFINAL",
-                result="yes",
-                resolver_version="market_resolution_resolver.v2",
-                canonical_source="kalshi_rest",
-                payouts_json=retained_payouts,
+                platform="kalshi", market_key="KXFINAL", result="no",
+                resolver_version="market_resolution_resolver.v1",
+                observed_at_utc="2026-01-01T12:00:00+00:00",
             )
-        ],
-    )
+        )
+    _write_existing(output_dir, saved)
 
     class FakeKalshiResolver:
         def __init__(self, client: Any | None = None) -> None:
