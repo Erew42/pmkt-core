@@ -30,22 +30,12 @@ from pmkt.resolution.models import (
     COMPATIBLE_RESOLVER_VERSIONS,
     CONFIDENCE_CANONICAL,
     CONFIDENCE_INCONSISTENT,
-    CONFIDENCE_METADATA_ONLY,
-    CONFIDENCE_PROVISIONAL,
-    CONFIDENCE_UNAVAILABLE,
     RESOLVER_VERSION,
     RESULT_TYPE_SCALAR,
     RESULT_TYPE_UNKNOWN,
-    STATE_CLOSED_UNRESOLVED,
     STATE_DISPUTED,
     STATE_FINAL,
     STATE_INCONSISTENT,
-    STATE_METADATA_ONLY,
-    STATE_OPEN,
-    STATE_ORACLE_RESOLVED_CHAIN_PENDING,
-    STATE_PLATFORM_REPORTED_CHAIN_PENDING,
-    STATE_PROVISIONAL,
-    STATE_UNAVAILABLE,
     error_record,
 )
 from pmkt.resolution.polymarket import PolymarketResolutionResolver
@@ -98,22 +88,6 @@ _SNAPSHOT_FRESHNESS_TIMESTAMP_COLUMNS = (
     "last_updated",
     "settlement_ts",
 )
-
-_WEAK_FINALITY_STATES = {
-    STATE_CLOSED_UNRESOLVED,
-    STATE_METADATA_ONLY,
-    STATE_OPEN,
-    STATE_ORACLE_RESOLVED_CHAIN_PENDING,
-    STATE_PLATFORM_REPORTED_CHAIN_PENDING,
-    STATE_PROVISIONAL,
-    STATE_UNAVAILABLE,
-}
-
-_WEAK_FINALITY_CONFIDENCES = {
-    CONFIDENCE_METADATA_ONLY,
-    CONFIDENCE_PROVISIONAL,
-    CONFIDENCE_UNAVAILABLE,
-}
 
 _LEGACY_UNSAFE_RESOLVER_VERSIONS = frozenset({"market_resolution_resolver.v1"})
 _MAX_CARRIED_SOURCE_OBSERVATIONS = 32
@@ -281,7 +255,7 @@ def _existing_rows(
     output_path: Path,
     requested_pairs: set[tuple[str, str]],
 ) -> tuple[_RowsByPair, _RowsByPair]:
-    """Read reusable rows and legacy finals needing revalidation from one snapshot."""
+    """Return reusable rows and the prior result to compare with each refresh."""
     if not output_path.exists() or not requested_pairs:
         return {}, {}
     existing = pd.read_parquet(output_path)
@@ -309,10 +283,11 @@ def _existing_rows(
     cache_conflict = existing["resolution_state"] == STATE_INCONSISTENT
     if "error_type" in existing.columns:
         cache_conflict &= existing["error_type"] == "MarketResolutionCacheConflict"
-    return (
-        latest(existing[current_version & (canonical_final | cache_conflict)]),
-        latest(existing[legacy_version & canonical_final]),
-    )
+    reusable = latest(existing[current_version & (canonical_final | cache_conflict)])
+    prior = latest(existing[legacy_version & canonical_final])
+    # A legacy result is evidence only when no compatible result exists.
+    prior.update(reusable)
+    return reusable, prior
 
 
 def _decode_observations(value: Any) -> list[dict[str, Any]]:
@@ -356,12 +331,7 @@ def _is_weaker_than_current_final(row: dict[str, Any]) -> bool:
     confidence = str(row.get("confidence"))
     if state in {STATE_DISPUTED, STATE_INCONSISTENT}:
         return False
-    return (
-        state != STATE_FINAL
-        or confidence != CONFIDENCE_CANONICAL
-        or confidence in _WEAK_FINALITY_CONFIDENCES
-        or state in _WEAK_FINALITY_STATES
-    )
+    return state != STATE_FINAL or confidence != CONFIDENCE_CANONICAL
 
 
 def _is_canonical_final(row: dict[str, Any]) -> bool:
@@ -599,9 +569,8 @@ async def resolve_market_resolution_cache(
         kalshi_rows = kalshi_rows[:max_markets]
 
     requested_pairs = _requested_pairs(polymarket_rows, kalshi_rows)
-    existing_current_rows, existing_legacy_rows = _existing_rows(output_path, requested_pairs)
-    existing_merge_rows = {**existing_legacy_rows, **existing_current_rows}
-    rows_by_pair = {} if refresh else existing_current_rows
+    reusable, prior = _existing_rows(output_path, requested_pairs)
+    rows_by_pair = {} if refresh else reusable
 
     owns_gamma = gamma_client is None
     owns_clob = clob_client is None
@@ -678,19 +647,18 @@ async def resolve_market_resolution_cache(
                 rows_by_pair[pair] = retained
     for row in resolved:
         pair = _row_pair(row)
-        existing_row = existing_merge_rows.get(pair)
-        if existing_row is not None:
-            if _is_cache_conflict(existing_row):
-                rows_by_pair[pair] = _carry_forward_final(existing_row, row)
-            elif _is_canonical_final(existing_row) and _is_canonical_final(row):
-                rows_by_pair[pair] = _merge_canonical_finals(existing_row, row)
-            elif (
-                existing_row["resolver_version"] in COMPATIBLE_RESOLVER_VERSIONS
-                and _is_weaker_than_current_final(row)
-            ):
-                rows_by_pair[pair] = _carry_forward_final(existing_row, row)
-            else:
-                rows_by_pair[pair] = row
+        existing_row = prior.get(pair)
+        if existing_row is None:
+            rows_by_pair[pair] = row
+        elif _is_cache_conflict(existing_row):
+            rows_by_pair[pair] = _carry_forward_final(existing_row, row)
+        elif _is_canonical_final(existing_row) and _is_canonical_final(row):
+            rows_by_pair[pair] = _merge_canonical_finals(existing_row, row)
+        elif (
+            existing_row["resolver_version"] in COMPATIBLE_RESOLVER_VERSIONS
+            and _is_weaker_than_current_final(row)
+        ):
+            rows_by_pair[pair] = _carry_forward_final(existing_row, row)
         else:
             rows_by_pair[pair] = row
     rows = _sort_resolution_rows(list(rows_by_pair.values()))
