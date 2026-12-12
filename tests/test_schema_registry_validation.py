@@ -147,6 +147,19 @@ def test_schema_specs_carry_source_truth_metadata() -> None:
         assert spec.documentation_ref == "docs/data_dictionary.md"
 
 
+def _valid_topbook() -> dict[str, object]:
+    return topbook_row(
+        exchange="polymarket",
+        instrument_id="token-1",
+        received_at_utc="2026-05-26T00:00:00+00:00",
+        best_bid_dollars=0.4,
+        best_ask_dollars=0.6,
+        spread_dollars=0.2,
+        valid_state=True,
+        quality_flags=[],
+    )
+
+
 def test_validate_topbook_catches_invalid_spread_and_prices() -> None:
     df = pd.DataFrame(
         [
@@ -170,16 +183,7 @@ def test_validate_topbook_catches_invalid_spread_and_prices() -> None:
 
 
 def test_validate_frame_requires_matching_schema_version() -> None:
-    row = topbook_row(
-        exchange="polymarket",
-        instrument_id="token-1",
-        received_at_utc="2026-05-26T00:00:00+00:00",
-        best_bid_dollars=0.40,
-        best_ask_dollars=0.60,
-        spread_dollars=0.20,
-        valid_state=True,
-        quality_flags=[],
-    )
+    row = _valid_topbook()
     row["schema_version"] = "depth.v1"
 
     report = validate_frame(pd.DataFrame([row]), "topbook.v1")
@@ -903,16 +907,7 @@ def test_convert_frame_strict_rejects_values_that_cleaning_would_null() -> None:
 def test_coerce_frame_normalizes_legacy_flag_containers(
     raw: str, expected: list[str]
 ) -> None:
-    row = topbook_row(
-        exchange="polymarket",
-        instrument_id="token-1",
-        received_at_utc="2026-05-26T00:00:00+00:00",
-        best_bid_dollars=0.4,
-        best_ask_dollars=0.6,
-        spread_dollars=0.2,
-        valid_state=True,
-        quality_flags=[],
-    )
+    row = _valid_topbook()
     row["quality_flags"] = raw
 
     coerced = coerce_frame(pd.DataFrame([row]), "topbook.v1")
@@ -922,16 +917,7 @@ def test_coerce_frame_normalizes_legacy_flag_containers(
 
 
 def test_validation_accepts_nullable_flag_scalar() -> None:
-    row = topbook_row(
-        exchange="polymarket",
-        instrument_id="token-1",
-        received_at_utc="2026-05-26T00:00:00+00:00",
-        best_bid_dollars=0.4,
-        best_ask_dollars=0.6,
-        spread_dollars=0.2,
-        valid_state=True,
-        quality_flags=[],
-    )
+    row = _valid_topbook()
     row["quality_flags"] = pd.NA
 
     report = validate_frame(pd.DataFrame([row]), "topbook.v1", strict=True)
@@ -940,16 +926,7 @@ def test_validation_accepts_nullable_flag_scalar() -> None:
 
 
 def test_strict_validation_rejects_duplicate_primary_keys() -> None:
-    row = topbook_row(
-        exchange="polymarket",
-        instrument_id="token-1",
-        received_at_utc="2026-05-26T00:00:00+00:00",
-        best_bid_dollars=0.4,
-        best_ask_dollars=0.6,
-        spread_dollars=0.2,
-        valid_state=True,
-        quality_flags=[],
-    )
+    row = _valid_topbook()
 
     report = validate_frame(pd.DataFrame([row, dict(row)]), "topbook.v1", strict=True)
 
@@ -958,16 +935,7 @@ def test_strict_validation_rejects_duplicate_primary_keys() -> None:
 
 
 def test_strict_validation_rejects_extra_columns_while_default_allows_them() -> None:
-    row = topbook_row(
-        exchange="polymarket",
-        instrument_id="token-1",
-        received_at_utc="2026-05-26T00:00:00+00:00",
-        best_bid_dollars=0.4,
-        best_ask_dollars=0.6,
-        spread_dollars=0.2,
-        valid_state=True,
-        quality_flags=[],
-    )
+    row = _valid_topbook()
     row["debug_note"] = "legacy-export"
     df = pd.DataFrame([row])
 
@@ -981,16 +949,7 @@ def test_strict_validation_rejects_extra_columns_while_default_allows_them() -> 
 
 
 def test_strict_inferred_validation_rejects_extra_columns() -> None:
-    row = topbook_row(
-        exchange="polymarket",
-        instrument_id="token-1",
-        received_at_utc="2026-05-26T00:00:00+00:00",
-        best_bid_dollars=0.4,
-        best_ask_dollars=0.6,
-        spread_dollars=0.2,
-        valid_state=True,
-        quality_flags=[],
-    )
+    row = _valid_topbook()
     row["debug_note"] = "legacy-export"
 
     report = infer_and_validate_frame(pd.DataFrame([row]), strict=True)
@@ -1020,16 +979,7 @@ def test_write_parquet_interruption_preserves_existing_file(tmp_path, monkeypatc
 
 
 def test_write_parquet_strict_validation_rejects_extra_columns(tmp_path) -> None:
-    row = topbook_row(
-        exchange="polymarket",
-        instrument_id="token-1",
-        received_at_utc="2026-05-26T00:00:00+00:00",
-        best_bid_dollars=0.4,
-        best_ask_dollars=0.6,
-        spread_dollars=0.2,
-        valid_state=True,
-        quality_flags=[],
-    )
+    row = _valid_topbook()
     row["debug_note"] = "legacy-export"
 
     with pytest.raises(ValueError, match="extra columns: debug_note"):
@@ -1809,16 +1759,7 @@ def test_run_manifest_status_is_restricted_to_known_states() -> None:
 
 def test_schema_and_dataset_cli_validate(tmp_path) -> None:
     path = tmp_path / "topbook.parquet"
-    row = topbook_row(
-        exchange="polymarket",
-        instrument_id="token-1",
-        received_at_utc="2026-05-26T00:00:00+00:00",
-        best_bid_dollars=0.4,
-        best_ask_dollars=0.6,
-        spread_dollars=0.2,
-        valid_state=True,
-        quality_flags=[],
-    )
+    row = _valid_topbook()
     pd.DataFrame([row]).to_parquet(path, index=False)
 
     extra_path = tmp_path / "topbook-extra.parquet"
