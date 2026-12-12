@@ -227,15 +227,11 @@ pub enum Side {
 
 #[derive(Clone, Debug)]
 pub struct Change {
-    pub parent_timestamp: Option<String>,
     pub side: Option<Side>,
     pub price: Option<D>,
     pub size: Option<D>,
     pub previous_hash: Option<String>,
     pub hash: Option<String>,
-    pub reported_bid: Option<D>,
-    pub reported_ask: Option<D>,
-    pub corrective_side: bool,
 }
 
 #[derive(Clone, Debug)]
