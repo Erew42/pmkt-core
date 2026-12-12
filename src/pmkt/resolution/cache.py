@@ -274,67 +274,45 @@ def _requested_pairs(
     return pairs
 
 
-def _existing_current_rows(
+_RowsByPair = dict[tuple[str, str], dict[str, Any]]
+
+
+def _existing_rows(
     output_path: Path,
     requested_pairs: set[tuple[str, str]],
-) -> dict[tuple[str, str], dict[str, Any]]:
+) -> tuple[_RowsByPair, _RowsByPair]:
+    """Read reusable rows and legacy finals needing revalidation from one snapshot."""
     if not output_path.exists() or not requested_pairs:
-        return {}
+        return {}, {}
     existing = pd.read_parquet(output_path)
-    if existing.empty:
-        return {}
-    if "resolver_version" not in existing.columns:
-        return {}
+    if existing.empty or "resolver_version" not in existing.columns:
+        return {}, {}
+
+    def latest(selected: pd.DataFrame) -> _RowsByPair:
+        rows: _RowsByPair = {}
+        sort_keys: dict[tuple[str, str], tuple[Any, ...]] = {}
+        for row in selected.to_dict("records"):
+            pair = _row_pair(row)
+            if pair not in requested_pairs:
+                continue
+            sort_key = _latest_row_sort_key(row)
+            if pair not in rows or sort_key > sort_keys[pair]:
+                rows[pair] = row
+                sort_keys[pair] = sort_key
+        return rows
+
     current_version = existing["resolver_version"].isin(COMPATIBLE_RESOLVER_VERSIONS)
+    legacy_version = existing["resolver_version"].isin(_LEGACY_UNSAFE_RESOLVER_VERSIONS)
     canonical_final = (existing["resolution_state"] == STATE_FINAL) & (
         existing["confidence"] == CONFIDENCE_CANONICAL
     )
     cache_conflict = existing["resolution_state"] == STATE_INCONSISTENT
     if "error_type" in existing.columns:
         cache_conflict &= existing["error_type"] == "MarketResolutionCacheConflict"
-    rows = [
-        row
-        for row in existing[current_version & (canonical_final | cache_conflict)].to_dict("records")
-        if _row_pair(row) in requested_pairs
-    ]
-    latest_by_pair: dict[tuple[str, str], dict[str, Any]] = {}
-    latest_sort_keys: dict[tuple[str, str], tuple[Any, ...]] = {}
-    for row in rows:
-        pair = _row_pair(row)
-        sort_key = _latest_row_sort_key(row)
-        if pair not in latest_by_pair or sort_key > latest_sort_keys[pair]:
-            latest_by_pair[pair] = row
-            latest_sort_keys[pair] = sort_key
-    return latest_by_pair
-
-
-def _existing_legacy_unsafe_rows(
-    output_path: Path,
-    requested_pairs: set[tuple[str, str]],
-) -> dict[tuple[str, str], dict[str, Any]]:
-    if not output_path.exists() or not requested_pairs:
-        return {}
-    existing = pd.read_parquet(output_path)
-    if existing.empty or "resolver_version" not in existing.columns:
-        return {}
-    legacy_version = existing["resolver_version"].isin(_LEGACY_UNSAFE_RESOLVER_VERSIONS)
-    canonical_final = (existing["resolution_state"] == STATE_FINAL) & (
-        existing["confidence"] == CONFIDENCE_CANONICAL
+    return (
+        latest(existing[current_version & (canonical_final | cache_conflict)]),
+        latest(existing[legacy_version & canonical_final]),
     )
-    rows = [
-        row
-        for row in existing[legacy_version & canonical_final].to_dict("records")
-        if _row_pair(row) in requested_pairs
-    ]
-    latest_by_pair: dict[tuple[str, str], dict[str, Any]] = {}
-    latest_sort_keys: dict[tuple[str, str], tuple[Any, ...]] = {}
-    for row in rows:
-        pair = _row_pair(row)
-        sort_key = _latest_row_sort_key(row)
-        if pair not in latest_by_pair or sort_key > latest_sort_keys[pair]:
-            latest_by_pair[pair] = row
-            latest_sort_keys[pair] = sort_key
-    return latest_by_pair
 
 
 def _decode_observations(value: Any) -> list[dict[str, Any]]:
@@ -621,10 +599,9 @@ async def resolve_market_resolution_cache(
         kalshi_rows = kalshi_rows[:max_markets]
 
     requested_pairs = _requested_pairs(polymarket_rows, kalshi_rows)
-    existing_current_rows = _existing_current_rows(output_path, requested_pairs)
-    existing_legacy_rows = _existing_legacy_unsafe_rows(output_path, requested_pairs)
+    existing_current_rows, existing_legacy_rows = _existing_rows(output_path, requested_pairs)
     existing_merge_rows = {**existing_legacy_rows, **existing_current_rows}
-    skip_keys = set() if refresh else set(existing_current_rows)
+    rows_by_pair = {} if refresh else existing_current_rows
 
     owns_gamma = gamma_client is None
     owns_clob = clob_client is None
@@ -674,11 +651,11 @@ async def resolve_market_resolution_cache(
     tasks = []
     for row in polymarket_rows:
         key = ("polymarket", str(row.get("market_id")))
-        if key not in skip_keys:
+        if key not in rows_by_pair:
             tasks.append(resolve_one("polymarket", row))
     for row in kalshi_rows:
         key = ("kalshi", str(row.get("market_key")))
-        if key not in skip_keys:
+        if key not in rows_by_pair:
             tasks.append(resolve_one("kalshi", row))
 
     try:
@@ -693,11 +670,6 @@ async def resolve_market_resolution_cache(
         if owns_kalshi:
             await kalshi_client.close()
 
-    rows_by_pair = {
-        pair: dict(row)
-        for pair, row in existing_current_rows.items()
-        if pair in requested_pairs and pair in skip_keys
-    }
     # Scope limits resolution work, not the retained history used by later runs.
     if output_path.exists():
         for retained in pd.read_parquet(output_path).to_dict("records"):

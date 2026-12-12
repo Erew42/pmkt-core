@@ -221,6 +221,7 @@ def _resolution_row(
     resolver_version: str | None = RESOLVER_VERSION,
     canonical_source: str = "test",
     payouts_json: str = "[]",
+    observed_at_utc: str = "2026-01-01T00:00:00+00:00",
 ) -> dict[str, Any]:
     return market_resolution_row(
         platform=platform,
@@ -234,7 +235,7 @@ def _resolution_row(
         winner=result if state == STATE_FINAL else None,
         payouts_json=payouts_json,
         source_observations_json="[]",
-        observed_at_utc="2026-01-01T00:00:00+00:00",
+        observed_at_utc=observed_at_utc,
         resolver_version=resolver_version,
     )
 
@@ -312,6 +313,16 @@ async def test_cache_reuse_is_universe_and_resolver_version_aware(
                 market_key="pm-keep",
                 result="yes",
                 resolver_version="market_resolution_resolver.v2",
+            ),
+            # A later file row is older, and a newer v1 result is unsafe to reuse.
+            _resolution_row(
+                platform="polymarket", market_key="pm-keep", result="no",
+                observed_at_utc="2025-12-31T00:00:00+00:00",
+            ),
+            _resolution_row(
+                platform="polymarket", market_key="pm-keep", result="no",
+                resolver_version="market_resolution_resolver.v1",
+                observed_at_utc="2026-01-02T00:00:00+00:00",
             ),
             _resolution_row(platform="polymarket", market_key="pm-out", result="yes"),
             _resolution_row(platform="polymarket", market_key="pm-v3", result="no"),
@@ -514,12 +525,18 @@ async def test_cache_migrates_unsafe_v1_conflicting_canonical_to_inconsistent(
     _write_existing(
         output_dir,
         [
+            # Only the newer legacy observation conflicts with the fresh result.
+            _resolution_row(
+                platform="kalshi", market_key="KXCONFLICT", result="no",
+                resolver_version="market_resolution_resolver.v1",
+                observed_at_utc="2025-12-31T00:00:00+00:00",
+            ),
             _resolution_row(
                 platform="kalshi",
                 market_key="KXCONFLICT",
                 result="yes",
                 resolver_version="market_resolution_resolver.v1",
-            )
+            ),
         ],
     )
 
