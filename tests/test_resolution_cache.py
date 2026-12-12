@@ -928,9 +928,11 @@ async def test_cache_refresh_with_missing_gamma_labels(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("with_legacy", [False, True], ids=["current", "current-and-v1"])
 async def test_cache_refresh_carries_current_final_over_weak_downgrade(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    with_legacy: bool,
 ) -> None:
     retained_payouts = '[{"outcome":"yes","payout":"1"},{"outcome":"no","payout":"0"}]'
     polymarket_path = tmp_path / "polymarket.parquet"
@@ -948,19 +950,26 @@ async def test_cache_refresh_carries_current_final_over_weak_downgrade(
             }
         ],
     )
-    _write_existing(
-        output_dir,
-        [
+    saved = [
+        _resolution_row(
+            platform="kalshi",
+            market_key="KXFINAL",
+            result="yes",
+            resolver_version="market_resolution_resolver.v2",
+            canonical_source="kalshi_rest",
+            payouts_json=retained_payouts,
+        )
+    ]
+    if with_legacy:
+        # A newer v1 observation cannot undo the selected v2 payout.
+        saved.append(
             _resolution_row(
-                platform="kalshi",
-                market_key="KXFINAL",
-                result="yes",
-                resolver_version="market_resolution_resolver.v2",
-                canonical_source="kalshi_rest",
-                payouts_json=retained_payouts,
+                platform="kalshi", market_key="KXFINAL", result="no",
+                resolver_version="market_resolution_resolver.v1",
+                observed_at_utc="2026-01-01T12:00:00+00:00",
             )
-        ],
-    )
+        )
+    _write_existing(output_dir, saved)
 
     class FakeKalshiResolver:
         def __init__(self, client: Any | None = None) -> None:

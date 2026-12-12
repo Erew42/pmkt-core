@@ -684,7 +684,10 @@ async def resolve_market_resolution_cache(
                 rows_by_pair[pair] = _carry_forward_final(existing_row, row)
             elif _is_canonical_final(existing_row) and _is_canonical_final(row):
                 rows_by_pair[pair] = _merge_canonical_finals(existing_row, row)
-            elif pair not in existing_legacy_rows and _is_weaker_than_current_final(row):
+            elif (
+                existing_row["resolver_version"] in COMPATIBLE_RESOLVER_VERSIONS
+                and _is_weaker_than_current_final(row)
+            ):
                 rows_by_pair[pair] = _carry_forward_final(existing_row, row)
             else:
                 rows_by_pair[pair] = row
