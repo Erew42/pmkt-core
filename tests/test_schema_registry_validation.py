@@ -861,10 +861,9 @@ def test_convert_frame_strict_preserves_json_text_and_rejects_projection() -> No
     )
     exact_json = ' { "b": 2, "a": 1 } '
 
-    converted = convert_frame_strict(
-        pd.DataFrame({"payload": [exact_json]}),
-        spec,
-    )
+    source = pd.DataFrame({"payload": [exact_json]})
+    converted = convert_frame_strict(source, spec)
+    pd.testing.assert_frame_equal(source, pd.DataFrame({"payload": [exact_json]}))
 
     assert converted.loc[0, "schema_version"] == spec.version
     assert converted.loc[0, "payload"] == exact_json

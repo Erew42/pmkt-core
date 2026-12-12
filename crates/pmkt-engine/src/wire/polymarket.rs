@@ -32,10 +32,6 @@ pub fn absolute(
         size,
         hash,
         previous_hash,
-        corrective_side: matches!(side, "BUY" | "SELL"),
-        parent_timestamp: None,
-        reported_bid: None,
-        reported_ask: None,
     }
 }
 
@@ -76,17 +72,13 @@ pub fn decode(message: &Value) -> Result<Event> {
                         .into_iter()
                         .find_map(|k| text(obj.get(k)))
                 });
-                let mut depth = absolute(
+                let depth = absolute(
                     side,
                     decimal(change.get("price")),
                     decimal(change.get("size")),
                     text(change.get("hash")),
                     previous_hash,
                 );
-                depth.parent_timestamp =
-                    text(message.get("timestamp").filter(|v| v.as_i64() != Some(0)));
-                depth.reported_bid = price(change.get("best_bid"));
-                depth.reported_ask = price(change.get("best_ask"));
                 let mut u = update(instrument, Action::Absolute(depth));
                 if u.timestamp.value.is_none() {
                     u.timestamp.value = change.get("timestamp").cloned();

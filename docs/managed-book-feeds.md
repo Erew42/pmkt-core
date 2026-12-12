@@ -178,9 +178,7 @@ grace owned by `CORRECTIVE_DELTA_GRACE_NS` in `crates/pmkt-engine/src/health.rs`
 the retained ladder intact clears the recovery; best-price hints and activity
 events do not change the ladder. Repeated invalid updates
 do not extend the deadline. Reads and ingress latch expiry before a late update
-can revive the book. This managed policy accepts corrective updates across
-timestamps/hashes; it does not change the recorder's narrower complementary-delta
-policy.
+can revive the book. Corrective updates can have different timestamps and hashes.
 
 After grace expires, or immediately for other local integrity failures, depth is
 withheld with `book_integrity_failed` and only that instrument is reset. Recovery

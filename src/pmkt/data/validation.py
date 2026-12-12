@@ -201,10 +201,9 @@ def convert_frame_strict(df: pd.DataFrame, spec: TableSpec | str) -> pd.DataFram
             + "; ".join(source_report.errors)
         )
 
-    converted = prepared.copy()
     for field in table.fields:
-        converted[field.name] = _coerce_series(converted[field.name], field.dtype)
-    converted = converted.loc[:, list(table.columns)]
+        prepared[field.name] = _coerce_series(prepared[field.name], field.dtype)
+    converted = prepared.loc[:, list(table.columns)]
 
     output_report = validate_frame(converted, table, strict=True)
     if not output_report.ok:
