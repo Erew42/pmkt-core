@@ -19,7 +19,7 @@ clap = { version = "4", features = ["derive"] }
 flate2 = "1"
 parquet = { version = "55", default-features = false, features = ["arrow", "zstd"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["raw_value"] }
+serde_json = { version = "1", features = ["arbitrary_precision", "raw_value"] }
 sha2 = "0.10"
 zstd = "0.13"
 

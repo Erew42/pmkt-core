@@ -1,16 +1,21 @@
 //! Verified reader for pmkt raw WebSocket capture sessions and standalone chunk files.
 
 use std::collections::{BTreeMap, HashSet};
+use std::fmt;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use flate2::read::MultiGzDecoder;
-use serde::{Deserialize, Serialize};
+use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
 use crate::decimal::parse_iso_utc_ns;
+
+const MANAGED_CAPTURE_FORMAT: &str = "managed_book.v1";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -67,28 +72,11 @@ pub struct SessionInventory {
     pub incomplete: Vec<PathBuf>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
-struct RawFrameJson {
-    schema: String,
-    venue: String,
-    recording_id: String,
-    connection_generation: u32,
-    local_frame_seq: i64,
-    received_utc: String,
-    received_monotonic_ns: u64,
-    frame_type: String,
-    direction: String,
-    payload_raw: String,
-    #[serde(default)]
-    shard_id: Option<String>,
-    #[serde(default)]
-    recv_ts_ns: Option<i64>,
-}
-
 #[derive(Clone, Debug)]
 pub struct RawFrame {
     pub venue: Venue,
     pub recording_id: String,
+    pub is_managed: bool,
     pub shard_id: Option<String>,
     pub connection_generation: u32,
     pub local_frame_seq: i64,
@@ -113,6 +101,116 @@ pub struct ChunkGap {
 pub enum StreamItem {
     Frame(RawFrame),
     Gap(ChunkGap),
+}
+
+/// Strict JSON value deserializer rejecting duplicate object keys at any nesting level,
+/// matching `raw_reader._reject_duplicate_keys`.
+struct UniqueJsonValue;
+
+impl<'de> DeserializeSeed<'de> for UniqueJsonValue {
+    type Value = Value;
+
+    fn deserialize<D>(self, deserializer: D) -> std::result::Result<Value, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct UniqueVisitor;
+
+        impl<'de> Visitor<'de> for UniqueVisitor {
+            type Value = Value;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("any valid JSON value without duplicate object keys")
+            }
+
+            fn visit_bool<E>(self, v: bool) -> std::result::Result<Value, E> {
+                Ok(Value::Bool(v))
+            }
+
+            fn visit_i64<E>(self, v: i64) -> std::result::Result<Value, E> {
+                Ok(Value::from(v))
+            }
+
+            fn visit_u64<E>(self, v: u64) -> std::result::Result<Value, E> {
+                Ok(Value::from(v))
+            }
+
+            fn visit_f64<E: de::Error>(self, v: f64) -> std::result::Result<Value, E> {
+                serde_json::Number::from_f64(v)
+                    .map(Value::Number)
+                    .ok_or_else(|| de::Error::custom("non-finite float in JSON"))
+            }
+
+            fn visit_str<E>(self, v: &str) -> std::result::Result<Value, E> {
+                Ok(Value::String(v.to_owned()))
+            }
+
+            fn visit_string<E>(self, v: String) -> std::result::Result<Value, E> {
+                Ok(Value::String(v))
+            }
+
+            fn visit_unit<E>(self) -> std::result::Result<Value, E> {
+                Ok(Value::Null)
+            }
+
+            fn visit_none<E>(self) -> std::result::Result<Value, E> {
+                Ok(Value::Null)
+            }
+
+            fn visit_seq<A>(self, mut seq: A) -> std::result::Result<Value, A::Error>
+            where
+                A: SeqAccess<'de>,
+            {
+                let mut vec = Vec::new();
+                while let Some(elem) = seq.next_element_seed(UniqueJsonValue)? {
+                    vec.push(elem);
+                }
+                Ok(Value::Array(vec))
+            }
+
+            fn visit_map<A>(self, mut access: A) -> std::result::Result<Value, A::Error>
+            where
+                A: MapAccess<'de>,
+            {
+                let mut map = Map::new();
+                while let Some(key) = access.next_key::<String>()? {
+                    // Preserve serde_json/arbitrary_precision internal number marker.
+                    if map.is_empty() && key == "$serde_json::private::Number" {
+                        let raw_num: String = access.next_value()?;
+                        let num: serde_json::Number =
+                            serde_json::from_str(&raw_num).map_err(de::Error::custom)?;
+                        return Ok(Value::Number(num));
+                    }
+                    if map.contains_key(&key) {
+                        return Err(de::Error::custom(format!("duplicate JSON key: {key:?}")));
+                    }
+                    let val = access.next_value_seed(UniqueJsonValue)?;
+                    map.insert(key, val);
+                }
+                Ok(Value::Object(map))
+            }
+        }
+
+        deserializer.deserialize_any(UniqueVisitor)
+    }
+}
+
+fn parse_unique_json_object(text: &str, path: &Path) -> Result<Map<String, Value>> {
+    let mut de = serde_json::Deserializer::from_str(text);
+    let val = UniqueJsonValue
+        .deserialize(&mut de)
+        .with_context(|| format!("{}: invalid JSON object", path.display()))?;
+    de.end()
+        .with_context(|| format!("{}: trailing data after JSON object", path.display()))?;
+    match val {
+        Value::Object(map) => Ok(map),
+        _ => bail!("{}: expected a JSON object", path.display()),
+    }
+}
+
+fn read_json_object(path: &Path) -> Result<Map<String, Value>> {
+    let text = fs::read_to_string(path).with_context(|| format!("read JSON {}", path.display()))?;
+    parse_unique_json_object(&text, path)
 }
 
 fn is_valid_sha256_hex(s: &str) -> bool {
@@ -167,59 +265,37 @@ fn sha256_reader(reader: &mut impl Read) -> Result<(String, u64)> {
     Ok((hex, total))
 }
 
-fn req_str<'a>(
-    obj: &'a serde_json::Map<String, serde_json::Value>,
-    key: &str,
-    path: &Path,
-) -> Result<&'a str> {
+fn req_str<'a>(obj: &'a Map<String, Value>, key: &str, path: &Path) -> Result<&'a str> {
     obj.get(key)
-        .and_then(serde_json::Value::as_str)
+        .and_then(Value::as_str)
         .ok_or_else(|| anyhow::anyhow!("{}: {key} must be a string", path.display()))
 }
 
-fn req_u64(
-    obj: &serde_json::Map<String, serde_json::Value>,
-    key: &str,
-    path: &Path,
-) -> Result<u64> {
+fn req_u64(obj: &Map<String, Value>, key: &str, path: &Path) -> Result<u64> {
     obj.get(key)
-        .and_then(serde_json::Value::as_u64)
+        .and_then(Value::as_u64)
         .ok_or_else(|| anyhow::anyhow!("{}: {key} must be a non-negative integer", path.display()))
 }
 
-fn req_i64(
-    obj: &serde_json::Map<String, serde_json::Value>,
-    key: &str,
-    path: &Path,
-) -> Result<i64> {
+fn req_i64(obj: &Map<String, Value>, key: &str, path: &Path) -> Result<i64> {
     obj.get(key)
-        .and_then(serde_json::Value::as_i64)
+        .and_then(Value::as_i64)
         .ok_or_else(|| anyhow::anyhow!("{}: {key} must be an integer", path.display()))
 }
 
 fn read_manifest(chunk_path: &Path, manifest_path: &Path) -> Result<ChunkManifest> {
-    let text = fs::read_to_string(manifest_path)
-        .with_context(|| format!("read manifest {}", manifest_path.display()))?;
-    let val: serde_json::Value = serde_json::from_str(&text)
-        .with_context(|| format!("parse manifest {}", manifest_path.display()))?;
-    let obj = val.as_object().ok_or_else(|| {
-        anyhow::anyhow!(
-            "{}: manifest must be a JSON object",
-            manifest_path.display()
-        )
-    })?;
+    let obj = read_json_object(manifest_path)?;
 
-    let schema = req_str(obj, "schema", manifest_path)?.to_owned();
-    let venue_str = req_str(obj, "venue", manifest_path)?.to_owned();
-    let recording_id = req_str(obj, "recording_id", manifest_path)?.to_owned();
-    let filename = req_str(obj, "filename", manifest_path)?.to_owned();
-    let sha256 = req_str(obj, "sha256", manifest_path)?.to_owned();
-    let size_bytes = req_u64(obj, "size_bytes", manifest_path)?;
-    let frame_count = req_u64(obj, "frame_count", manifest_path)?;
-    let first_frame_seq = req_i64(obj, "first_frame_seq", manifest_path)?;
-    let last_frame_seq = req_i64(obj, "last_frame_seq", manifest_path)?;
+    let schema = req_str(&obj, "schema", manifest_path)?.to_owned();
+    let venue_str = req_str(&obj, "venue", manifest_path)?.to_owned();
+    let recording_id = req_str(&obj, "recording_id", manifest_path)?.to_owned();
+    let filename = req_str(&obj, "filename", manifest_path)?.to_owned();
+    let sha256 = req_str(&obj, "sha256", manifest_path)?.to_owned();
+    let size_bytes = req_u64(&obj, "size_bytes", manifest_path)?;
+    let frame_count = req_u64(&obj, "frame_count", manifest_path)?;
+    let first_frame_seq = req_i64(&obj, "first_frame_seq", manifest_path)?;
+    let last_frame_seq = req_i64(&obj, "last_frame_seq", manifest_path)?;
 
-    // Require explicit `previous_chunk_sha256` key (matching raw_reader.py).
     let prev_val = obj.get("previous_chunk_sha256").ok_or_else(|| {
         anyhow::anyhow!(
             "{}: missing required key previous_chunk_sha256",
@@ -227,8 +303,8 @@ fn read_manifest(chunk_path: &Path, manifest_path: &Path) -> Result<ChunkManifes
         )
     })?;
     let previous_chunk_sha256 = match prev_val {
-        serde_json::Value::Null => None,
-        serde_json::Value::String(s) => {
+        Value::Null => None,
+        Value::String(s) => {
             if !is_valid_sha256_hex(s) {
                 bail!(
                     "{}: invalid previous_chunk_sha256 digest {s:?}",
@@ -276,10 +352,13 @@ fn read_manifest(chunk_path: &Path, manifest_path: &Path) -> Result<ChunkManifes
             expected_name
         );
     }
+    let span = last_frame_seq
+        .checked_sub(first_frame_seq)
+        .and_then(|d| d.checked_add(1));
     if frame_count == 0
         || first_frame_seq < 1
         || last_frame_seq < first_frame_seq
-        || (last_frame_seq - first_frame_seq + 1) as u64 != frame_count
+        || span.and_then(|s| u64::try_from(s).ok()) != Some(frame_count)
     {
         bail!(
             "{}: invalid frame sequence range [{}, {}] for count {}",
@@ -303,18 +382,44 @@ fn read_manifest(chunk_path: &Path, manifest_path: &Path) -> Result<ChunkManifes
     })
 }
 
+fn managed_final_valid(final_obj: &Map<String, Value>, chunks: &[SealedChunk]) -> bool {
+    let expected_count = chunks.last().map(|c| c.index).unwrap_or(0);
+    let expected_sha = chunks.last().map(|c| c.manifest.sha256.as_str());
+    let actual_sha = match final_obj.get("final_chunk_sha256") {
+        Some(Value::String(s)) => Some(s.as_str()),
+        Some(Value::Null) => None,
+        _ => return false,
+    };
+    final_obj.get("capture_format").and_then(Value::as_str) == Some(MANAGED_CAPTURE_FORMAT)
+        && final_obj.get("partial").and_then(Value::as_bool) == Some(false)
+        && final_obj.get("closed_chunk_count").and_then(Value::as_u64) == Some(expected_count)
+        && actual_sha == expected_sha
+}
+
+/// Check whether `session_dir/FINAL.json` exists and is a valid complete managed final seal.
+pub fn managed_final_valid_on_disk(session_dir: &Path, chunks: &[SealedChunk]) -> bool {
+    let final_path = session_dir.join("FINAL.json");
+    if !final_path.is_file() {
+        return false;
+    }
+    read_json_object(&final_path)
+        .map(|obj| managed_final_valid(&obj, chunks))
+        .unwrap_or(false)
+}
+
 /// Discover published chunk pairs and incomplete artifacts in a session directory,
-/// mirroring `pmkt.streaming.raw_reader.list_session_chunks`.
+/// mirroring `pmkt.streaming.raw_reader.list_session_chunks` including managed `FINAL.json` checks.
 pub fn list_session_chunks(session_dir: &Path) -> Result<SessionInventory> {
     let mut files: BTreeMap<String, PathBuf> = BTreeMap::new();
     for entry in fs::read_dir(session_dir)
         .with_context(|| format!("list session {}", session_dir.display()))?
     {
         let entry = entry?;
-        if entry.file_type()?.is_file()
+        let path = entry.path();
+        if path.is_file()
             && let Some(name) = entry.file_name().to_str()
         {
-            files.insert(name.to_owned(), entry.path());
+            files.insert(name.to_owned(), path);
         }
     }
 
@@ -352,6 +457,38 @@ pub fn list_session_chunks(session_dir: &Path) -> Result<SessionInventory> {
     }
 
     chunks.sort_by_key(|c| c.index);
+
+    // Mirror raw_reader.py managed-session PROVENANCE.json / FINAL.json completeness check.
+    let managed_session = files
+        .get("PROVENANCE.json")
+        .and_then(|p| read_json_object(p).ok())
+        .and_then(|o| {
+            o.get("capture_format")
+                .and_then(Value::as_str)
+                .map(|s| s == MANAGED_CAPTURE_FORMAT)
+        })
+        .unwrap_or(false);
+
+    if let Some(final_path) = files.get("FINAL.json") {
+        let parsed = read_json_object(final_path).ok();
+        let is_managed_final = managed_session
+            || parsed
+                .as_ref()
+                .and_then(|o| o.get("capture_format").and_then(Value::as_str))
+                == Some(MANAGED_CAPTURE_FORMAT);
+        if is_managed_final {
+            let valid = parsed
+                .as_ref()
+                .map(|o| managed_final_valid(o, &chunks))
+                .unwrap_or(false);
+            if !valid {
+                incomplete.push(final_path.clone());
+            }
+        }
+    } else if managed_session {
+        incomplete.push(session_dir.join("FINAL.json"));
+    }
+
     incomplete.sort();
     Ok(SessionInventory { chunks, incomplete })
 }
@@ -370,52 +507,78 @@ fn wrap_chunk_reader(file: File, path: &Path) -> Result<Box<dyn BufRead>> {
     }
 }
 
-fn parse_frame_line(line: &str, path: &Path) -> Result<(RawFrame, String)> {
-    let raw: RawFrameJson = serde_json::from_str(line)
-        .with_context(|| format!("{}: invalid raw frame JSON envelope", path.display()))?;
-    let venue = Venue::from_str_strict(&raw.venue)?;
+fn parse_frame_line(line: &str, path: &Path) -> Result<RawFrame> {
+    let obj = parse_unique_json_object(line, path)?;
+    let schema = req_str(&obj, "schema", path)?;
+    let venue_str = req_str(&obj, "venue", path)?;
+    let recording_id = req_str(&obj, "recording_id", path)?.to_owned();
+    let conn_gen_u64 = req_u64(&obj, "connection_generation", path)?;
+    let connection_generation = u32::try_from(conn_gen_u64).map_err(|_| {
+        anyhow::anyhow!(
+            "{}: connection_generation outside u32 range",
+            path.display()
+        )
+    })?;
+    let local_frame_seq = req_i64(&obj, "local_frame_seq", path)?;
+    let received_utc = req_str(&obj, "received_utc", path)?;
+    let received_monotonic_ns = req_u64(&obj, "received_monotonic_ns", path)?;
+    let frame_type = req_str(&obj, "frame_type", path)?.to_owned();
+    let direction = req_str(&obj, "direction", path)?.to_owned();
+    let payload_raw = req_str(&obj, "payload_raw", path)?.to_owned();
+
+    let venue = Venue::from_str_strict(venue_str)?;
     let expected_schema = format!("{}.public_raw_frame.v1", venue.as_str());
-    if raw.schema != expected_schema {
+    if schema != expected_schema {
         bail!(
             "{}: unexpected frame schema {:?} (expected {:?})",
             path.display(),
-            raw.schema,
+            schema,
             expected_schema
         );
     }
-    if raw.recording_id.is_empty() {
+    if recording_id.is_empty() {
         bail!("{}: empty recording_id in frame envelope", path.display());
     }
-    if let Some(ref sid) = raw.shard_id
-        && sid.is_empty()
-    {
-        bail!("{}: empty shard_id in frame envelope", path.display());
-    }
-    let recv_utc_ns = match raw.recv_ts_ns {
-        Some(ns) => ns,
-        None => parse_iso_utc_ns(&raw.received_utc).map_err(|_| {
-            anyhow::anyhow!(
-                "{}: invalid received_utc {:?}",
-                path.display(),
-                raw.received_utc
-            )
-        })?,
-    };
-    Ok((
-        RawFrame {
-            venue,
-            recording_id: raw.recording_id,
-            shard_id: raw.shard_id,
-            connection_generation: raw.connection_generation,
-            local_frame_seq: raw.local_frame_seq,
-            recv_utc_ns,
-            recv_mono_ns: raw.received_monotonic_ns,
-            frame_type: raw.frame_type,
-            direction: raw.direction,
-            payload_raw: raw.payload_raw,
-        },
-        raw.schema,
-    ))
+
+    // Mirror raw_reader.py:266-274 managed-frame validation.
+    let (is_managed, shard_id, recv_utc_ns) =
+        if obj.contains_key("recv_ts_ns") || obj.contains_key("shard_id") {
+            let shard_id = match obj.get("shard_id") {
+                None | Some(Value::Null) => {
+                    if direction != "local" || frame_type != "queue_gap" {
+                        bail!("{}: missing shard_id on managed frame", path.display());
+                    }
+                    None
+                }
+                Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
+                _ => bail!("{}: invalid shard_id on managed frame", path.display()),
+            };
+            let recv_ts_ns = req_i64(&obj, "recv_ts_ns", path)?;
+            (true, shard_id, recv_ts_ns)
+        } else {
+            let ns = parse_iso_utc_ns(received_utc).map_err(|_| {
+                anyhow::anyhow!(
+                    "{}: invalid received_utc {:?}",
+                    path.display(),
+                    received_utc
+                )
+            })?;
+            (false, None, ns)
+        };
+
+    Ok(RawFrame {
+        venue,
+        recording_id,
+        is_managed,
+        shard_id,
+        connection_generation,
+        local_frame_seq,
+        recv_utc_ns,
+        recv_mono_ns: received_monotonic_ns,
+        frame_type,
+        direction,
+        payload_raw,
+    })
 }
 
 /// Stream a single standalone raw JSONL(.gz/.zst) file without requiring a manifest sidecar.
@@ -428,7 +591,7 @@ pub fn stream_raw_file(
     let mut line = String::new();
     let mut count = 0u64;
     while reader.read_line(&mut line)? > 0 {
-        let (frame, _) = parse_frame_line(&line, path)?;
+        let frame = parse_frame_line(&line, path)?;
         on_frame(frame)?;
         count += 1;
         line.clear();
@@ -485,8 +648,16 @@ pub fn stream_session(
         if chunk.index > prev_index + 1 {
             let first_missing = prev_index + 1;
             let last_missing = chunk.index - 1;
-            let missing_chunks = (last_missing - first_missing + 1) as i64;
+            let missing_chunks = i64::try_from(last_missing - first_missing + 1).map_err(|_| {
+                anyhow::anyhow!("{}: chunk gap span overflow", chunk.path.display())
+            })?;
             let prev_end = prev_last_seq.unwrap_or(0);
+            let min_first_seq = prev_end
+                .checked_add(missing_chunks)
+                .and_then(|s| s.checked_add(1))
+                .ok_or_else(|| {
+                    anyhow::anyhow!("{}: sequence arithmetic overflow", chunk.path.display())
+                })?;
             if verify {
                 if m.previous_chunk_sha256.is_none() {
                     bail!(
@@ -494,20 +665,27 @@ pub fn stream_session(
                         chunk.path.display()
                     );
                 }
-                if m.first_frame_seq < prev_end + missing_chunks + 1 {
+                if m.first_frame_seq < min_first_seq {
                     bail!(
                         "{}: sequence did not advance enough across missing chunks",
                         chunk.path.display()
                     );
                 }
             }
+            let missing_frame_count = m
+                .first_frame_seq
+                .checked_sub(prev_end)
+                .and_then(|d| d.checked_sub(1))
+                .ok_or_else(|| {
+                    anyhow::anyhow!("{}: missing_frame_count overflow", chunk.path.display())
+                })?;
             on_item(StreamItem::Gap(ChunkGap {
                 first_missing,
                 last_missing,
                 next_chunk: m.filename.clone(),
                 previous_last_frame_seq: prev_last_seq,
                 next_first_frame_seq: m.first_frame_seq,
-                missing_frame_count: m.first_frame_seq - prev_end - 1,
+                missing_frame_count,
             }))?;
         } else if verify {
             if chunk.index == 1 {
@@ -533,15 +711,18 @@ pub fn stream_session(
                         m.previous_chunk_sha256
                     );
                 }
-                if let Some(prev_end) = prev_last_seq
-                    && m.first_frame_seq != prev_end + 1
-                {
-                    bail!(
-                        "{}: non-contiguous first_frame_seq {} after {}",
-                        chunk.path.display(),
-                        m.first_frame_seq,
-                        prev_end
-                    );
+                if let Some(prev_end) = prev_last_seq {
+                    let expected_next = prev_end.checked_add(1).ok_or_else(|| {
+                        anyhow::anyhow!("{}: sequence overflow", chunk.path.display())
+                    })?;
+                    if m.first_frame_seq != expected_next {
+                        bail!(
+                            "{}: non-contiguous first_frame_seq {} after {}",
+                            chunk.path.display(),
+                            m.first_frame_seq,
+                            prev_end
+                        );
+                    }
                 }
             }
         }
@@ -575,7 +756,7 @@ pub fn stream_session(
         let mut count = 0u64;
         let mut expected_seq = m.first_frame_seq;
         while reader.read_line(&mut line)? > 0 {
-            let (frame, _) = parse_frame_line(&line, &chunk.path)?;
+            let frame = parse_frame_line(&line, &chunk.path)?;
             if verify {
                 if frame.venue != venue || frame.recording_id != m.recording_id {
                     bail!(
@@ -594,7 +775,9 @@ pub fn stream_session(
             }
             on_item(StreamItem::Frame(frame))?;
             count += 1;
-            expected_seq += 1;
+            expected_seq = expected_seq.checked_add(1).ok_or_else(|| {
+                anyhow::anyhow!("{}: local_frame_seq overflow", chunk.path.display())
+            })?;
             line.clear();
         }
 

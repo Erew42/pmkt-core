@@ -5,6 +5,8 @@ use std::fmt;
 use serde_json::Value;
 
 pub const MICRO_SCALE: i64 = 1_000_000;
+/// Maximum exact unscaled magnitude for Arrow/Parquet `Decimal(18, 6)` (`10^18 - 1`).
+pub const MAX_DECIMAL18_SCALED: i128 = 999_999_999_999_999_999;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ParseError {
@@ -25,19 +27,19 @@ impl fmt::Display for ParseError {
 
 impl std::error::Error for ParseError {}
 
-/// Fail-closed parser into exact micro-units (`value * 10^6`).
+/// Fail-closed parser into exact micro-units (`value * 10^6`) fitting `Decimal(18, 6)`.
 ///
 /// Returns:
 /// - `Ok(None)` when the JSON value is absent, `null`, or `""`.
 /// - `Ok(Some(micro))` when the value has at most 6 non-zero fractional digits
-///   and fits in `i64` (and therefore exact `Decimal(18, 6)` on physical `INT64`).
-/// - `Err(ParseError)` when the value is non-numeric, overflows, or has >6 non-zero
-///   fractional digits after applying any exponent.
+///   and `|micro| <= 10^18 - 1` (exact `Decimal(18, 6)` on physical `INT64`).
+/// - `Err(ParseError::PrecisionExceeded)` when >6 non-zero fractional digits exist.
+/// - `Err(ParseError::OutOfRange)` when magnitude exceeds `Decimal(18, 6)`.
+/// - `Err(ParseError::Invalid)` for non-numeric or malformed input.
 pub fn parse_micro_exact(value: Option<&Value>) -> Result<Option<i64>, ParseError> {
     let Some(val) = value else {
         return Ok(None);
     };
-    let owned: String;
     let text = match val {
         Value::Null => return Ok(None),
         Value::String(s) => {
@@ -47,10 +49,8 @@ pub fn parse_micro_exact(value: Option<&Value>) -> Result<Option<i64>, ParseErro
             }
             trimmed
         }
-        Value::Number(n) => {
-            owned = n.to_string();
-            owned.as_str()
-        }
+        // With `serde_json/arbitrary_precision`, `Number::as_str()` returns the exact wire token.
+        Value::Number(n) => n.as_str(),
         _ => return Err(ParseError::Invalid),
     };
     parse_decimal_str_micro(text).map(Some)
@@ -87,11 +87,11 @@ pub fn parse_decimal_str_micro(text: &str) -> Result<i64, ParseError> {
         return Err(ParseError::Invalid);
     }
 
-    // Collect significant digits into i128 along with their base-10 scale.
     let mut coeff: i128 = 0;
     let mut saw_digit = false;
     let mut frac_digits: i32 = 0;
     let mut in_frac = false;
+    let mut overflowed_coeff = false;
 
     while i < bytes.len() {
         let c = bytes[i];
@@ -102,7 +102,8 @@ pub fn parse_decimal_str_micro(text: &str) -> Result<i64, ParseError> {
                 if let Some(next) = coeff.checked_mul(10).and_then(|x| x.checked_add(d)) {
                     coeff = next;
                 } else {
-                    return Err(ParseError::OutOfRange);
+                    // Distinguish >6 fractional digits from integer overflow after reading exponent.
+                    overflowed_coeff = true;
                 }
             }
             if in_frac {
@@ -126,7 +127,7 @@ pub fn parse_decimal_str_micro(text: &str) -> Result<i64, ParseError> {
     let mut exp: i32 = 0;
     if i < bytes.len() {
         let exp_str = &text[i..];
-        if exp_str.is_empty() {
+        if exp_str.is_empty() || !exp_str.is_ascii() {
             return Err(ParseError::Invalid);
         }
         exp = exp_str.parse::<i32>().map_err(|_| ParseError::Invalid)?;
@@ -134,19 +135,27 @@ pub fn parse_decimal_str_micro(text: &str) -> Result<i64, ParseError> {
         return Err(ParseError::Invalid);
     }
 
+    if overflowed_coeff {
+        // Very long fractional literal like 1.000...001 -> precision exceeded if negative net shift.
+        let shift = exp.saturating_sub(frac_digits).saturating_add(6);
+        return if shift < 0 {
+            Err(ParseError::PrecisionExceeded)
+        } else {
+            Err(ParseError::OutOfRange)
+        };
+    }
+
     if coeff == 0 {
         return Ok(0);
     }
 
-    // Value is coeff * 10^(exp - frac_digits).
-    // Scaled by 10^6: coeff * 10^(exp - frac_digits + 6).
     let shift = exp
         .checked_sub(frac_digits)
         .and_then(|x| x.checked_add(6))
         .ok_or(ParseError::OutOfRange)?;
 
     let scaled: i128 = if shift >= 0 {
-        if shift > 30 {
+        if shift > 18 {
             return Err(ParseError::OutOfRange);
         }
         let mut val = coeff;
@@ -165,6 +174,10 @@ pub fn parse_decimal_str_micro(text: &str) -> Result<i64, ParseError> {
         }
         val
     };
+
+    if scaled > MAX_DECIMAL18_SCALED {
+        return Err(ParseError::OutOfRange);
+    }
 
     let signed = if neg {
         scaled.checked_neg().ok_or(ParseError::OutOfRange)?
@@ -196,6 +209,9 @@ fn days_in_month(year: i64, month: i64) -> i64 {
 /// Parse an explicit-offset ISO-8601 timestamp (`YYYY-MM-DDTHH:MM:SS[.f...](Z|+HH|+HHMM|+HH:MM)`)
 /// into Unix epoch nanoseconds, matching `pmkt.data.time.parse_utc_timestamp`.
 pub fn parse_iso_utc_ns(text: &str) -> Result<i64, ParseError> {
+    if !text.is_ascii() {
+        return Err(ParseError::Invalid);
+    }
     let b = text.as_bytes();
     if b.len() < 20 {
         return Err(ParseError::Invalid);

@@ -22,6 +22,8 @@ use crate::decode::{BookSnapshotRow, BookUpdateRow, DecodedRow, Origin, OtherEve
 
 pub const CONVERTER_VERSION: &str = "pmkt-capture-convert/0.1.0";
 pub const DECIMAL_TYPE: DataType = DataType::Decimal128(18, 6);
+const MAX_SNAPSHOT_ROW_GROUP_ROWS: usize = 5_000;
+const MAX_OTHER_BUFFER_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(Clone, Debug)]
 pub struct WriterConfig {
@@ -42,7 +44,7 @@ impl Default for WriterConfig {
     }
 }
 
-fn origin_fields() -> Vec<Field> {
+fn origin_fields(nullable_clocks: bool) -> Vec<Field> {
     vec![
         Field::new("venue", DataType::UInt8, false),
         Field::new("recording_id", DataType::Utf8, false),
@@ -51,8 +53,8 @@ fn origin_fields() -> Vec<Field> {
         Field::new("local_frame_seq", DataType::Int64, false),
         Field::new("batch_index", DataType::Int32, true),
         Field::new("item_idx", DataType::UInt32, false),
-        Field::new("recv_utc_ns", DataType::Int64, false),
-        Field::new("recv_mono_ns", DataType::UInt64, false),
+        Field::new("recv_utc_ns", DataType::Int64, nullable_clocks),
+        Field::new("recv_mono_ns", DataType::UInt64, nullable_clocks),
     ]
 }
 
@@ -72,7 +74,7 @@ fn level_list_type() -> DataType {
 }
 
 pub fn book_updates_schema() -> Arc<Schema> {
-    let mut fields = origin_fields();
+    let mut fields = origin_fields(false);
     fields.extend([
         Field::new("market_id", DataType::Utf8, false),
         Field::new("parent_market_id", DataType::Utf8, true),
@@ -93,7 +95,7 @@ pub fn book_updates_schema() -> Arc<Schema> {
 }
 
 pub fn book_snapshots_schema() -> Arc<Schema> {
-    let mut fields = origin_fields();
+    let mut fields = origin_fields(false);
     fields.extend([
         Field::new("market_id", DataType::Utf8, false),
         Field::new("parent_market_id", DataType::Utf8, true),
@@ -114,11 +116,13 @@ pub fn book_snapshots_schema() -> Arc<Schema> {
 }
 
 pub fn trades_schema() -> Arc<Schema> {
-    let mut fields = origin_fields();
+    let mut fields = origin_fields(false);
     fields.extend([
         Field::new("market_id", DataType::Utf8, false),
         Field::new("parent_market_id", DataType::Utf8, true),
         Field::new("side", DataType::UInt8, false),
+        Field::new("taker_outcome_side", DataType::Utf8, true),
+        Field::new("taker_book_side", DataType::Utf8, true),
         Field::new("price", DECIMAL_TYPE, false),
         Field::new("size", DECIMAL_TYPE, false),
         Field::new("fee_rate_bps", DECIMAL_TYPE, true),
@@ -134,7 +138,7 @@ pub fn trades_schema() -> Arc<Schema> {
 }
 
 pub fn events_other_schema() -> Arc<Schema> {
-    let mut fields = origin_fields();
+    let mut fields = origin_fields(true);
     fields.extend([
         Field::new("kind", DataType::Utf8, false),
         Field::new("direction", DataType::Utf8, false),
@@ -142,6 +146,7 @@ pub fn events_other_schema() -> Arc<Schema> {
         Field::new("sid", DataType::Int64, true),
         Field::new("seq", DataType::Int64, true),
         Field::new("exchange_ts_ms", DataType::Int64, true),
+        Field::new("sending_ts_ms", DataType::Int64, true),
         Field::new("payload_raw", DataType::Utf8, false),
     ]);
     Arc::new(Schema::new(fields))
@@ -186,6 +191,18 @@ impl OriginBuilders {
         self.recv_mono_ns.append_value(o.recv_mono_ns);
     }
 
+    fn append_other(&mut self, r: &OtherEventRow) {
+        self.venue.append_value(r.venue);
+        self.recording_id.append_value(&r.recording_id);
+        self.shard_id.append_option(r.shard_id.as_deref());
+        self.conn_epoch.append_value(r.conn_epoch);
+        self.local_frame_seq.append_value(r.local_frame_seq);
+        self.batch_index.append_option(r.batch_index);
+        self.item_idx.append_value(r.item_idx);
+        self.recv_utc_ns.append_option(r.recv_utc_ns);
+        self.recv_mono_ns.append_option(r.recv_mono_ns);
+    }
+
     fn finish(mut self) -> Vec<Arc<dyn arrow_array::Array>> {
         vec![
             Arc::new(self.venue.finish()),
@@ -212,7 +229,6 @@ struct AtomicParquetWriter {
 
 impl Drop for AtomicParquetWriter {
     fn drop(&mut self) {
-        // Close handle before removing the temp file (required on Windows).
         let _ = self.writer.take();
         if !self.committed {
             let _ = fs::remove_file(&self.tmp_path);
@@ -226,6 +242,7 @@ impl AtomicParquetWriter {
         table_name: &'static str,
         schema: Arc<Schema>,
         cfg: &WriterConfig,
+        max_row_group_rows: usize,
         delta_cols: &[&str],
         sort_order: &str,
     ) -> Result<Self> {
@@ -246,23 +263,17 @@ impl AtomicParquetWriter {
             .set_writer_version(WriterVersion::PARQUET_2_0)
             .set_compression(Compression::ZSTD(ZstdLevel::try_new(cfg.zstd_level)?))
             .set_dictionary_page_size_limit(4 * 1024 * 1024)
-            .set_max_row_group_size(cfg.row_group_rows.max(1))
-            .set_column_encoding(
-                ColumnPath::from("local_frame_seq"),
-                Encoding::DELTA_BINARY_PACKED,
-            )
-            .set_column_encoding(
-                ColumnPath::from("recv_utc_ns"),
-                Encoding::DELTA_BINARY_PACKED,
-            )
-            .set_column_encoding(
-                ColumnPath::from("recv_mono_ns"),
-                Encoding::DELTA_BINARY_PACKED,
-            )
+            .set_max_row_group_size(max_row_group_rows.max(1))
             .set_key_value_metadata(Some(kv));
-        for col in delta_cols {
-            props =
-                props.set_column_encoding(ColumnPath::from(*col), Encoding::DELTA_BINARY_PACKED);
+        // Disable dictionary encoding on monotonic/delta columns so DELTA_BINARY_PACKED takes effect.
+        for col in ["local_frame_seq", "recv_utc_ns", "recv_mono_ns"]
+            .into_iter()
+            .chain(delta_cols.iter().copied())
+        {
+            let path = ColumnPath::from(col);
+            props = props
+                .set_column_dictionary_enabled(path.clone(), false)
+                .set_column_encoding(path, Encoding::DELTA_BINARY_PACKED);
         }
         let file =
             File::create(&tmp_path).with_context(|| format!("create {}", tmp_path.display()))?;
@@ -281,7 +292,6 @@ impl AtomicParquetWriter {
         Ok(())
     }
 
-    /// Phase 1: write footer and fsync `.tmp` file on disk before any rename.
     fn seal_tmp(&mut self) -> Result<()> {
         if let Some(writer) = self.writer.take() {
             let file = writer.into_inner()?;
@@ -290,7 +300,6 @@ impl AtomicParquetWriter {
         Ok(())
     }
 
-    /// Phase 2: atomically publish the sealed `.tmp` file to its final `.parquet` path.
     fn publish(mut self) -> Result<(&'static str, u64)> {
         fs::rename(&self.tmp_path, &self.final_path).with_context(|| {
             format!(
@@ -306,8 +315,8 @@ impl AtomicParquetWriter {
 }
 
 pub struct TableWriterSet {
-    out_dir: PathBuf,
     cfg: WriterConfig,
+    snapshot_row_group_rows: usize,
     updates_schema: Arc<Schema>,
     snapshots_schema: Arc<Schema>,
     trades_schema: Arc<Schema>,
@@ -316,31 +325,87 @@ pub struct TableWriterSet {
     snapshots_buf: Vec<BookSnapshotRow>,
     trades_buf: Vec<TradeRow>,
     other_buf: Vec<OtherEventRow>,
-    updates_writer: Option<AtomicParquetWriter>,
-    snapshots_writer: Option<AtomicParquetWriter>,
-    trades_writer: Option<AtomicParquetWriter>,
-    other_writer: Option<AtomicParquetWriter>,
+    other_payload_bytes: usize,
+    updates_writer: AtomicParquetWriter,
+    snapshots_writer: AtomicParquetWriter,
+    trades_writer: AtomicParquetWriter,
+    other_writer: AtomicParquetWriter,
 }
 
 impl TableWriterSet {
-    pub fn new(out_dir: PathBuf, cfg: WriterConfig) -> Result<Self> {
-        fs::create_dir_all(&out_dir)
-            .with_context(|| format!("create output dir {}", out_dir.display()))?;
+    /// Open all 4 table writers upfront so every conversion emits a consistent 4-table generation
+    /// (including schema-only 0-row Parquet files for empty tables).
+    pub fn new(stage_dir: PathBuf, cfg: WriterConfig) -> Result<Self> {
+        fs::create_dir_all(&stage_dir)
+            .with_context(|| format!("create staging dir {}", stage_dir.display()))?;
+        let updates_schema = book_updates_schema();
+        let snapshots_schema = book_snapshots_schema();
+        let trades_schema = trades_schema();
+        let other_schema = events_other_schema();
+
+        let rg_rows = cfg.row_group_rows.max(1);
+        let snapshot_row_group_rows = (rg_rows / 10)
+            .clamp(1, MAX_SNAPSHOT_ROW_GROUP_ROWS)
+            .min(rg_rows);
+        let updates_sort = if cfg.sort_book_updates {
+            "per_row_group:market_id,conn_epoch,local_frame_seq,batch_index,item_idx"
+        } else {
+            "receipt_order"
+        };
+
+        let updates_writer = AtomicParquetWriter::open(
+            &stage_dir,
+            "book_updates",
+            updates_schema.clone(),
+            &cfg,
+            rg_rows,
+            &["seq", "exchange_ts_ms", "sending_ts_ms", "exchange_clock"],
+            updates_sort,
+        )?;
+        let snapshots_writer = AtomicParquetWriter::open(
+            &stage_dir,
+            "book_snapshots",
+            snapshots_schema.clone(),
+            &cfg,
+            snapshot_row_group_rows,
+            &["seq", "exchange_ts_ms", "sending_ts_ms", "exchange_clock"],
+            "receipt_order",
+        )?;
+        let trades_writer = AtomicParquetWriter::open(
+            &stage_dir,
+            "trades",
+            trades_schema.clone(),
+            &cfg,
+            rg_rows,
+            &["seq", "exchange_ts_ms", "sending_ts_ms"],
+            "receipt_order",
+        )?;
+        let other_writer = AtomicParquetWriter::open(
+            &stage_dir,
+            "events_other",
+            other_schema.clone(),
+            &cfg,
+            rg_rows,
+            &["seq", "exchange_ts_ms", "sending_ts_ms"],
+            "receipt_order",
+        )?;
+
         Ok(Self {
-            out_dir,
             cfg,
-            updates_schema: book_updates_schema(),
-            snapshots_schema: book_snapshots_schema(),
-            trades_schema: trades_schema(),
-            other_schema: events_other_schema(),
+            snapshot_row_group_rows,
+            updates_schema,
+            snapshots_schema,
+            trades_schema,
+            other_schema,
             updates_buf: Vec::new(),
             snapshots_buf: Vec::new(),
             trades_buf: Vec::new(),
             other_buf: Vec::new(),
-            updates_writer: None,
-            snapshots_writer: None,
-            trades_writer: None,
-            other_writer: None,
+            other_payload_bytes: 0,
+            updates_writer,
+            snapshots_writer,
+            trades_writer,
+            other_writer,
         })
     }
 
@@ -355,7 +420,7 @@ impl TableWriterSet {
             }
             DecodedRow::BookSnapshot(r) => {
                 self.snapshots_buf.push(r);
-                if self.snapshots_buf.len() >= (cap / 10).max(1_000) {
+                if self.snapshots_buf.len() >= self.snapshot_row_group_rows {
                     self.flush_snapshots()?;
                 }
             }
@@ -366,8 +431,10 @@ impl TableWriterSet {
                 }
             }
             DecodedRow::Other(r) => {
+                self.other_payload_bytes += r.payload_raw.len();
                 self.other_buf.push(r);
-                if self.other_buf.len() >= cap {
+                if self.other_buf.len() >= cap || self.other_payload_bytes >= MAX_OTHER_BUFFER_BYTES
+                {
                     self.flush_other()?;
                 }
             }
@@ -442,25 +509,7 @@ impl TableWriterSet {
             Arc::new(extra.finish()),
         ]);
         let batch = RecordBatch::try_new(self.updates_schema.clone(), cols)?;
-        if self.updates_writer.is_none() {
-            let sort_order = if self.cfg.sort_book_updates {
-                "per_row_group:market_id,conn_epoch,local_frame_seq,batch_index,item_idx"
-            } else {
-                "receipt_order"
-            };
-            self.updates_writer = Some(AtomicParquetWriter::open(
-                &self.out_dir,
-                "book_updates",
-                self.updates_schema.clone(),
-                &self.cfg,
-                &["seq", "exchange_ts_ms", "sending_ts_ms", "exchange_clock"],
-                sort_order,
-            )?);
-        }
-        self.updates_writer
-            .as_mut()
-            .expect("writer initialized")
-            .write(&batch)
+        self.updates_writer.write(&batch)
     }
 
     fn flush_snapshots(&mut self) -> Result<()> {
@@ -559,20 +608,7 @@ impl TableWriterSet {
             Arc::new(extra.finish()),
         ]);
         let batch = RecordBatch::try_new(self.snapshots_schema.clone(), cols)?;
-        if self.snapshots_writer.is_none() {
-            self.snapshots_writer = Some(AtomicParquetWriter::open(
-                &self.out_dir,
-                "book_snapshots",
-                self.snapshots_schema.clone(),
-                &self.cfg,
-                &["seq", "exchange_ts_ms", "sending_ts_ms", "exchange_clock"],
-                "receipt_order",
-            )?);
-        }
-        self.snapshots_writer
-            .as_mut()
-            .expect("writer initialized")
-            .write(&batch)
+        self.snapshots_writer.write(&batch)
     }
 
     fn flush_trades(&mut self) -> Result<()> {
@@ -584,6 +620,8 @@ impl TableWriterSet {
         let mut market_id = StringBuilder::with_capacity(n, n * 32);
         let mut parent_id = StringBuilder::with_capacity(n, n * 32);
         let mut side = UInt8Builder::with_capacity(n);
+        let mut taker_outcome_side = StringBuilder::with_capacity(n, n * 4);
+        let mut taker_book_side = StringBuilder::with_capacity(n, n * 4);
         let mut price = Decimal128Builder::with_capacity(n).with_data_type(DECIMAL_TYPE);
         let mut size = Decimal128Builder::with_capacity(n).with_data_type(DECIMAL_TYPE);
         let mut fee = Decimal128Builder::with_capacity(n).with_data_type(DECIMAL_TYPE);
@@ -600,6 +638,8 @@ impl TableWriterSet {
             market_id.append_value(&r.market_id);
             parent_id.append_option(r.parent_market_id.as_deref());
             side.append_value(r.side);
+            taker_outcome_side.append_option(r.taker_outcome_side.as_deref());
+            taker_book_side.append_option(r.taker_book_side.as_deref());
             price.append_value(r.price_micro as i128);
             size.append_value(r.size_micro as i128);
             fee.append_option(r.fee_rate_bps_micro.map(|v| v as i128));
@@ -617,6 +657,8 @@ impl TableWriterSet {
             Arc::new(market_id.finish()),
             Arc::new(parent_id.finish()),
             Arc::new(side.finish()),
+            Arc::new(taker_outcome_side.finish()),
+            Arc::new(taker_book_side.finish()),
             Arc::new(price.finish()),
             Arc::new(size.finish()),
             Arc::new(fee.finish()),
@@ -629,20 +671,7 @@ impl TableWriterSet {
             Arc::new(extra.finish()),
         ]);
         let batch = RecordBatch::try_new(self.trades_schema.clone(), cols)?;
-        if self.trades_writer.is_none() {
-            self.trades_writer = Some(AtomicParquetWriter::open(
-                &self.out_dir,
-                "trades",
-                self.trades_schema.clone(),
-                &self.cfg,
-                &["seq", "exchange_ts_ms", "sending_ts_ms"],
-                "receipt_order",
-            )?);
-        }
-        self.trades_writer
-            .as_mut()
-            .expect("writer initialized")
-            .write(&batch)
+        self.trades_writer.write(&batch)
     }
 
     fn flush_other(&mut self) -> Result<()> {
@@ -657,18 +686,21 @@ impl TableWriterSet {
         let mut sid = Int64Builder::with_capacity(n);
         let mut seq = Int64Builder::with_capacity(n);
         let mut ex_ts = Int64Builder::with_capacity(n);
-        let mut payload = StringBuilder::with_capacity(n, n * 128);
+        let mut send_ts = Int64Builder::with_capacity(n);
+        let mut payload = StringBuilder::with_capacity(n, self.other_payload_bytes.max(n * 32));
 
         for r in self.other_buf.drain(..) {
-            orig.append(&r.origin);
+            orig.append_other(&r);
             kind.append_value(&r.kind);
             direction.append_value(&r.direction);
             market_id.append_option(r.market_id.as_deref());
             sid.append_option(r.sid);
             seq.append_option(r.seq);
             ex_ts.append_option(r.exchange_ts_ms);
+            send_ts.append_option(r.sending_ts_ms);
             payload.append_value(&r.payload_raw);
         }
+        self.other_payload_bytes = 0;
 
         let mut cols = orig.finish();
         cols.extend::<Vec<Arc<dyn arrow_array::Array>>>(vec![
@@ -678,23 +710,11 @@ impl TableWriterSet {
             Arc::new(sid.finish()),
             Arc::new(seq.finish()),
             Arc::new(ex_ts.finish()),
+            Arc::new(send_ts.finish()),
             Arc::new(payload.finish()),
         ]);
         let batch = RecordBatch::try_new(self.other_schema.clone(), cols)?;
-        if self.other_writer.is_none() {
-            self.other_writer = Some(AtomicParquetWriter::open(
-                &self.out_dir,
-                "events_other",
-                self.other_schema.clone(),
-                &self.cfg,
-                &["seq", "exchange_ts_ms"],
-                "receipt_order",
-            )?);
-        }
-        self.other_writer
-            .as_mut()
-            .expect("writer initialized")
-            .write(&batch)
+        self.other_writer.write(&batch)
     }
 
     pub fn finish(mut self) -> Result<BTreeMap<String, u64>> {
@@ -703,22 +723,19 @@ impl TableWriterSet {
         self.flush_trades()?;
         self.flush_other()?;
 
-        let mut active: Vec<AtomicParquetWriter> = [
-            self.updates_writer.take(),
-            self.snapshots_writer.take(),
-            self.trades_writer.take(),
-            self.other_writer.take(),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
+        let mut active = [
+            self.updates_writer,
+            self.snapshots_writer,
+            self.trades_writer,
+            self.other_writer,
+        ];
 
         // Phase 1: seal & fsync every .tmp file before publishing any final .parquet file.
         for w in &mut active {
             w.seal_tmp()?;
         }
 
-        // Phase 2: atomically publish all sealed tables.
+        // Phase 2: publish all 4 sealed tables.
         let mut files = BTreeMap::new();
         for w in active {
             let (name, bytes) = w.publish()?;

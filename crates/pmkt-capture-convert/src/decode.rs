@@ -1,5 +1,7 @@
 //! Wire decoder routing raw capture frames into the 4 canonical Parquet tables.
 
+use std::collections::BTreeMap;
+
 use serde::Serialize;
 use serde_json::{Map, Value, value::RawValue};
 
@@ -80,9 +82,9 @@ pub struct BookSnapshotRow {
     pub last_trade_price_micro: Option<i64>,
     pub side1_present: bool,
     pub side2_present: bool,
-    /// Polymarket bids / Kalshi native yes bids.
+    /// Polymarket bids / Kalshi native yes bids (deduplicated keeping last per price).
     pub side1_levels: Vec<PriceLevel>,
-    /// Polymarket asks / Kalshi native no bids.
+    /// Polymarket asks / Kalshi native no bids (deduplicated keeping last per price).
     pub side2_levels: Vec<PriceLevel>,
     pub extra: Option<String>,
 }
@@ -94,6 +96,8 @@ pub struct TradeRow {
     pub parent_market_id: Option<String>,
     /// Native taker/trade side: Polymarket BUY=1, SELL=2; Kalshi yes=1, no=2; unknown=0.
     pub side: u8,
+    pub taker_outcome_side: Option<String>,
+    pub taker_book_side: Option<String>,
     pub price_micro: i64,
     pub size_micro: i64,
     pub fee_rate_bps_micro: Option<i64>,
@@ -108,14 +112,61 @@ pub struct TradeRow {
 
 #[derive(Clone, Debug)]
 pub struct OtherEventRow {
-    pub origin: Origin,
+    pub venue: u8,
+    pub recording_id: String,
+    pub shard_id: Option<String>,
+    pub conn_epoch: u32,
+    pub local_frame_seq: i64,
+    pub batch_index: Option<i32>,
+    pub item_idx: u32,
+    /// Nullable for synthetic `chunk_gap` rows (which have no collector receive clock).
+    pub recv_utc_ns: Option<i64>,
+    /// Nullable for synthetic `chunk_gap` rows.
+    pub recv_mono_ns: Option<u64>,
     pub kind: String,
     pub direction: String,
     pub market_id: Option<String>,
     pub sid: Option<i64>,
     pub seq: Option<i64>,
     pub exchange_ts_ms: Option<i64>,
+    pub sending_ts_ms: Option<i64>,
     pub payload_raw: String,
+}
+
+impl OtherEventRow {
+    #[allow(clippy::too_many_arguments)]
+    fn from_frame(
+        frame: &RawFrame,
+        batch_index: Option<i32>,
+        item_idx: u32,
+        kind: String,
+        market_id: Option<String>,
+        sid: Option<i64>,
+        seq: Option<i64>,
+        exchange_ts_ms: Option<i64>,
+        sending_ts_ms: Option<i64>,
+        payload_raw: String,
+    ) -> Self {
+        Self {
+            venue: frame.venue.as_u8(),
+            recording_id: frame.recording_id.clone(),
+            shard_id: frame.shard_id.clone(),
+            conn_epoch: frame.connection_generation,
+            local_frame_seq: frame.local_frame_seq,
+            batch_index,
+            item_idx,
+            recv_utc_ns: Some(frame.recv_utc_ns),
+            recv_mono_ns: Some(frame.recv_mono_ns),
+            kind,
+            direction: frame.direction.clone(),
+            market_id,
+            sid,
+            seq,
+            exchange_ts_ms,
+            sending_ts_ms,
+            payload_raw,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -147,7 +198,7 @@ pub struct DecodeConfig {
 fn text_field(obj: &Map<String, Value>, key: &str) -> Option<String> {
     match obj.get(key)? {
         Value::String(s) if !s.is_empty() => Some(s.clone()),
-        Value::Number(n) => Some(n.to_string()),
+        Value::Number(n) => Some(n.as_str().to_owned()),
         _ => None,
     }
 }
@@ -171,24 +222,57 @@ fn collect_unknown_map(
     rest
 }
 
+/// Build the `extra` JSON string from unknown fields, outer-envelope unknown fields, and
+/// explicitly requested optional fields (`known_extras`, e.g. `hash` when `--keep-hashes` is on).
+/// Only genuinely unknown fields increment `stats.unknown_field_rows`.
 fn finalize_extra(
-    mut inner: Map<String, Value>,
-    outer: &Map<String, Value>,
+    mut unknown_inner: Map<String, Value>,
+    unknown_outer: &Map<String, Value>,
+    known_extras: Map<String, Value>,
     stats: &mut DecodeStats,
 ) -> Option<String> {
-    for (k, v) in outer {
-        inner
+    let has_unknown = !unknown_inner.is_empty() || !unknown_outer.is_empty();
+    for (k, v) in unknown_outer {
+        unknown_inner
             .entry(format!("_envelope.{k}"))
             .or_insert_with(|| v.clone());
     }
-    if inner.is_empty() {
+    for (k, v) in known_extras {
+        unknown_inner.entry(k).or_insert(v);
+    }
+    if has_unknown {
+        stats.unknown_field_rows += 1;
+    }
+    if unknown_inner.is_empty() {
         None
     } else {
-        stats.unknown_field_rows += 1;
-        serde_json::to_string(&Value::Object(inner)).ok()
+        serde_json::to_string(&Value::Object(unknown_inner)).ok()
     }
 }
 
+/// Parse an optional auxiliary decimal field softly: valid values go to the typed column;
+/// malformed values leave the column `None` and record the raw token in `known_extras`
+/// so a bad auxiliary hint never discards a valid depth update or snapshot.
+fn parse_soft_aux_prob(
+    obj: &Map<String, Value>,
+    key: &str,
+    known_extras: &mut Map<String, Value>,
+    stats: &mut DecodeStats,
+) -> Option<i64> {
+    let val = obj.get(key)?;
+    match parse_probability_micro_exact(Some(val)) {
+        Ok(v) => v,
+        Err(err) => {
+            if err == ParseError::PrecisionExceeded {
+                stats.precision_fallbacks += 1;
+            }
+            known_extras.insert(format!("_malformed_{key}"), val.clone());
+            None
+        }
+    }
+}
+
+/// Deduplicates duplicate prices keeping the last entry (matching `pmkt-engine`'s `BTreeMap`).
 fn parse_levels(
     value: Option<&Value>,
     allow_missing: bool,
@@ -210,7 +294,7 @@ fn parse_levels(
     let Some(arr) = val.as_array() else {
         return Err(ParseError::Invalid);
     };
-    let mut out = Vec::with_capacity(arr.len());
+    let mut ladder: BTreeMap<i64, i64> = BTreeMap::new();
     for item in arr {
         let (p_val, s_val) = if let Some(pair) = item.as_array().filter(|a| a.len() == 2) {
             (pair.first(), pair.get(1))
@@ -231,13 +315,19 @@ fn parse_levels(
         if size_micro < 0 {
             return Err(ParseError::OutOfRange);
         }
-        if size_micro > 0 {
-            out.push(PriceLevel {
-                price_micro,
-                size_micro,
-            });
+        if size_micro == 0 {
+            ladder.remove(&price_micro);
+        } else {
+            ladder.insert(price_micro, size_micro);
         }
     }
+    let out = ladder
+        .into_iter()
+        .map(|(price_micro, size_micro)| PriceLevel {
+            price_micro,
+            size_micro,
+        })
+        .collect();
     Ok((true, out))
 }
 
@@ -257,25 +347,26 @@ fn kalshi_side(s: Option<&str>) -> u8 {
     }
 }
 
+/// Emit a synthetic `chunk_gap` row positioned strictly BEFORE the first post-gap frame
+/// (`local_frame_seq = next_first_frame_seq - 1`, `batch_index = -1`, `recv_* = NULL`).
 pub fn chunk_gap_row(venue: Venue, recording_id: &str, gap: &ChunkGap) -> DecodedRow {
     DecodedRow::Other(OtherEventRow {
-        origin: Origin {
-            venue: venue.as_u8(),
-            recording_id: recording_id.to_owned(),
-            shard_id: None,
-            conn_epoch: 0,
-            local_frame_seq: gap.next_first_frame_seq,
-            batch_index: None,
-            item_idx: 0,
-            recv_utc_ns: 0,
-            recv_mono_ns: 0,
-        },
+        venue: venue.as_u8(),
+        recording_id: recording_id.to_owned(),
+        shard_id: None,
+        conn_epoch: 0,
+        local_frame_seq: gap.next_first_frame_seq.saturating_sub(1),
+        batch_index: Some(-1),
+        item_idx: 0,
+        recv_utc_ns: None,
+        recv_mono_ns: None,
         kind: "chunk_gap".to_owned(),
         direction: "local".to_owned(),
         market_id: None,
         sid: None,
         seq: None,
         exchange_ts_ms: None,
+        sending_ts_ms: None,
         payload_raw: serde_json::to_string(gap).unwrap_or_default(),
     })
 }
@@ -290,16 +381,18 @@ pub fn decode_frame(
 
     if frame.frame_type != "text" || frame.direction != "received" {
         stats.events_other += 1;
-        out.push(DecodedRow::Other(OtherEventRow {
-            origin: Origin::from_frame(frame, None, 0),
-            kind: frame.frame_type.clone(),
-            direction: frame.direction.clone(),
-            market_id: None,
-            sid: None,
-            seq: None,
-            exchange_ts_ms: None,
-            payload_raw: frame.payload_raw.clone(),
-        }));
+        out.push(DecodedRow::Other(OtherEventRow::from_frame(
+            frame,
+            None,
+            0,
+            frame.frame_type.clone(),
+            None,
+            None,
+            None,
+            None,
+            None,
+            frame.payload_raw.clone(),
+        )));
         return;
     }
 
@@ -309,9 +402,11 @@ pub fn decode_frame(
         || trimmed.eq_ignore_ascii_case("PONG")
     {
         stats.events_other += 1;
-        out.push(DecodedRow::Other(OtherEventRow {
-            origin: Origin::from_frame(frame, None, 0),
-            kind: if trimmed.eq_ignore_ascii_case("PING") {
+        out.push(DecodedRow::Other(OtherEventRow::from_frame(
+            frame,
+            None,
+            0,
+            if trimmed.eq_ignore_ascii_case("PING") {
                 "app_ping"
             } else if trimmed.eq_ignore_ascii_case("PONG") {
                 "app_pong"
@@ -319,13 +414,13 @@ pub fn decode_frame(
                 "empty_text"
             }
             .to_owned(),
-            direction: frame.direction.clone(),
-            market_id: None,
-            sid: None,
-            seq: None,
-            exchange_ts_ms: None,
-            payload_raw: frame.payload_raw.clone(),
-        }));
+            None,
+            None,
+            None,
+            None,
+            None,
+            frame.payload_raw.clone(),
+        )));
         return;
     }
 
@@ -334,16 +429,18 @@ pub fn decode_frame(
             Ok(elements) => {
                 if elements.is_empty() {
                     stats.events_other += 1;
-                    out.push(DecodedRow::Other(OtherEventRow {
-                        origin: Origin::from_frame(frame, None, 0),
-                        kind: "empty_batch".to_owned(),
-                        direction: frame.direction.clone(),
-                        market_id: None,
-                        sid: None,
-                        seq: None,
-                        exchange_ts_ms: None,
-                        payload_raw: frame.payload_raw.clone(),
-                    }));
+                    out.push(DecodedRow::Other(OtherEventRow::from_frame(
+                        frame,
+                        None,
+                        0,
+                        "empty_batch".to_owned(),
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        frame.payload_raw.clone(),
+                    )));
                     return;
                 }
                 for (pos, raw_elem) in elements.into_iter().enumerate() {
@@ -355,16 +452,18 @@ pub fn decode_frame(
                         Err(_) => {
                             stats.parse_fallbacks += 1;
                             stats.events_other += 1;
-                            out.push(DecodedRow::Other(OtherEventRow {
-                                origin: Origin::from_frame(frame, Some(pos as i32), 0),
-                                kind: "parse_fallback".to_owned(),
-                                direction: frame.direction.clone(),
-                                market_id: None,
-                                sid: None,
-                                seq: None,
-                                exchange_ts_ms: None,
-                                payload_raw: elem_text.to_owned(),
-                            }));
+                            out.push(DecodedRow::Other(OtherEventRow::from_frame(
+                                frame,
+                                Some(pos as i32),
+                                0,
+                                "parse_fallback".to_owned(),
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                                elem_text.to_owned(),
+                            )));
                         }
                     }
                 }
@@ -372,16 +471,18 @@ pub fn decode_frame(
             Err(_) => {
                 stats.parse_fallbacks += 1;
                 stats.events_other += 1;
-                out.push(DecodedRow::Other(OtherEventRow {
-                    origin: Origin::from_frame(frame, None, 0),
-                    kind: "parse_fallback".to_owned(),
-                    direction: frame.direction.clone(),
-                    market_id: None,
-                    sid: None,
-                    seq: None,
-                    exchange_ts_ms: None,
-                    payload_raw: frame.payload_raw.clone(),
-                }));
+                out.push(DecodedRow::Other(OtherEventRow::from_frame(
+                    frame,
+                    None,
+                    0,
+                    "parse_fallback".to_owned(),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    frame.payload_raw.clone(),
+                )));
             }
         }
         return;
@@ -392,16 +493,18 @@ pub fn decode_frame(
         Err(_) => {
             stats.parse_fallbacks += 1;
             stats.events_other += 1;
-            out.push(DecodedRow::Other(OtherEventRow {
-                origin: Origin::from_frame(frame, None, 0),
-                kind: "parse_fallback".to_owned(),
-                direction: frame.direction.clone(),
-                market_id: None,
-                sid: None,
-                seq: None,
-                exchange_ts_ms: None,
-                payload_raw: frame.payload_raw.clone(),
-            }));
+            out.push(DecodedRow::Other(OtherEventRow::from_frame(
+                frame,
+                None,
+                0,
+                "parse_fallback".to_owned(),
+                None,
+                None,
+                None,
+                None,
+                None,
+                frame.payload_raw.clone(),
+            )));
         }
     }
 }
@@ -418,16 +521,18 @@ fn decode_value(
     let Some(obj) = val.as_object() else {
         stats.parse_fallbacks += 1;
         stats.events_other += 1;
-        out.push(DecodedRow::Other(OtherEventRow {
-            origin: Origin::from_frame(frame, batch_index, 0),
-            kind: "non_object_json".to_owned(),
-            direction: frame.direction.clone(),
-            market_id: None,
-            sid: None,
-            seq: None,
-            exchange_ts_ms: None,
-            payload_raw: raw_text.to_owned(),
-        }));
+        out.push(DecodedRow::Other(OtherEventRow::from_frame(
+            frame,
+            batch_index,
+            0,
+            "non_object_json".to_owned(),
+            None,
+            None,
+            None,
+            None,
+            None,
+            raw_text.to_owned(),
+        )));
         return;
     };
 
@@ -442,32 +547,40 @@ fn push_fallback(
     frame: &RawFrame,
     batch_index: Option<i32>,
     item_idx: u32,
-    kind: &str,
+    is_precision: bool,
     market_id: Option<String>,
     sid: Option<i64>,
     seq: Option<i64>,
     exchange_ts_ms: Option<i64>,
+    sending_ts_ms: Option<i64>,
     payload: String,
-    is_precision: bool,
     stats: &mut DecodeStats,
     out: &mut Vec<DecodedRow>,
 ) {
-    if is_precision {
+    let kind = if is_precision {
         stats.precision_fallbacks += 1;
+        "precision_fallback"
     } else {
         stats.parse_fallbacks += 1;
-    }
+        "parse_fallback"
+    };
     stats.events_other += 1;
-    out.push(DecodedRow::Other(OtherEventRow {
-        origin: Origin::from_frame(frame, batch_index, item_idx),
-        kind: kind.to_owned(),
-        direction: frame.direction.clone(),
+    out.push(DecodedRow::Other(OtherEventRow::from_frame(
+        frame,
+        batch_index,
+        item_idx,
+        kind.to_owned(),
         market_id,
         sid,
         seq,
         exchange_ts_ms,
-        payload_raw: payload,
-    }));
+        sending_ts_ms,
+        payload,
+    )));
+}
+
+fn is_precision_err<T>(res: &Result<T, ParseError>) -> bool {
+    matches!(res, Err(ParseError::PrecisionExceeded))
 }
 
 fn decode_polymarket(
@@ -496,13 +609,13 @@ fn decode_polymarket(
                     frame,
                     batch_index,
                     0,
-                    "parse_fallback",
+                    false,
                     text_field(obj, "asset_id").or(parent_market),
                     None,
                     None,
                     ex_ts,
+                    None,
                     raw_text.to_owned(),
-                    false,
                     stats,
                     out,
                 );
@@ -510,16 +623,18 @@ fn decode_polymarket(
             };
             if changes.is_empty() {
                 stats.events_other += 1;
-                out.push(DecodedRow::Other(OtherEventRow {
-                    origin: Origin::from_frame(frame, batch_index, 0),
-                    kind: "empty_price_change".to_owned(),
-                    direction: frame.direction.clone(),
-                    market_id: text_field(obj, "asset_id").or(parent_market),
-                    sid: None,
-                    seq: None,
-                    exchange_ts_ms: ex_ts,
-                    payload_raw: raw_text.to_owned(),
-                }));
+                out.push(DecodedRow::Other(OtherEventRow::from_frame(
+                    frame,
+                    batch_index,
+                    0,
+                    "empty_price_change".to_owned(),
+                    text_field(obj, "asset_id").or(parent_market),
+                    None,
+                    None,
+                    ex_ts,
+                    None,
+                    raw_text.to_owned(),
+                )));
                 return;
             }
             let outer_unknown = collect_unknown_map(
@@ -527,20 +642,19 @@ fn decode_polymarket(
                 &["event_type", "type", "market", "timestamp", "price_changes"],
                 &[],
             );
-            let ignored: &[&str] = if cfg.keep_hashes { &[] } else { &["hash"] };
             for (idx, item) in changes.iter().enumerate() {
                 let Some(pc) = item.as_object() else {
                     push_fallback(
                         frame,
                         batch_index,
                         idx as u32,
-                        "parse_fallback",
+                        false,
                         parent_market.clone(),
                         None,
                         None,
                         ex_ts,
+                        None,
                         item.to_string(),
-                        false,
                         stats,
                         out,
                     );
@@ -551,13 +665,13 @@ fn decode_polymarket(
                         frame,
                         batch_index,
                         idx as u32,
-                        "parse_fallback",
+                        false,
                         parent_market.clone(),
                         None,
                         None,
                         ex_ts,
+                        None,
                         item.to_string(),
-                        false,
                         stats,
                         out,
                     );
@@ -569,13 +683,13 @@ fn decode_polymarket(
                         frame,
                         batch_index,
                         idx as u32,
-                        "parse_fallback",
+                        false,
                         Some(asset_id),
                         None,
                         None,
                         ex_ts,
+                        None,
                         item.to_string(),
-                        false,
                         stats,
                         out,
                     );
@@ -583,13 +697,19 @@ fn decode_polymarket(
                 }
                 let p_res = parse_probability_micro_exact(pc.get("price"));
                 let s_res = parse_micro_exact(pc.get("size"));
-                let bb_res = parse_probability_micro_exact(pc.get("best_bid"));
-                let ba_res = parse_probability_micro_exact(pc.get("best_ask"));
-                match (p_res, s_res, bb_res, ba_res) {
-                    (Ok(Some(price_micro)), Ok(Some(size_abs)), Ok(best_bid), Ok(best_ask))
-                        if size_abs >= 0 =>
-                    {
+                match (p_res, s_res) {
+                    (Ok(Some(price_micro)), Ok(Some(size_abs))) if size_abs >= 0 => {
                         let item_ts = ex_ts.or_else(|| parse_exchange_ts_ms(pc.get("timestamp")));
+                        let mut known_extras = Map::new();
+                        let best_bid =
+                            parse_soft_aux_prob(pc, "best_bid", &mut known_extras, stats);
+                        let best_ask =
+                            parse_soft_aux_prob(pc, "best_ask", &mut known_extras, stats);
+                        if cfg.keep_hashes
+                            && let Some(h) = pc.get("hash")
+                        {
+                            known_extras.insert("hash".to_owned(), h.clone());
+                        }
                         let inner_unknown = collect_unknown_map(
                             pc,
                             &[
@@ -601,9 +721,10 @@ fn decode_polymarket(
                                 "best_ask",
                                 "timestamp",
                             ],
-                            ignored,
+                            &["hash"],
                         );
-                        let extra = finalize_extra(inner_unknown, &outer_unknown, stats);
+                        let extra =
+                            finalize_extra(inner_unknown, &outer_unknown, known_extras, stats);
                         stats.book_updates += 1;
                         out.push(DecodedRow::BookUpdate(BookUpdateRow {
                             origin: Origin::from_frame(frame, batch_index, idx as u32),
@@ -623,18 +744,19 @@ fn decode_polymarket(
                             extra,
                         }));
                     }
-                    _ => {
+                    (p_err, s_err) => {
+                        let prec = is_precision_err(&p_err) || is_precision_err(&s_err);
                         push_fallback(
                             frame,
                             batch_index,
                             idx as u32,
-                            "precision_fallback",
+                            prec,
                             Some(asset_id),
                             None,
                             None,
                             ex_ts,
+                            None,
                             item.to_string(),
-                            true,
                             stats,
                             out,
                         );
@@ -648,13 +770,13 @@ fn decode_polymarket(
                     frame,
                     batch_index,
                     0,
-                    "parse_fallback",
+                    false,
                     parent_market,
                     None,
                     None,
                     ex_ts,
+                    None,
                     raw_text.to_owned(),
-                    false,
                     stats,
                     out,
                 );
@@ -662,16 +784,18 @@ fn decode_polymarket(
             };
             let bids_res = parse_levels(obj.get("bids"), false);
             let asks_res = parse_levels(obj.get("asks"), false);
-            let tick_res = parse_probability_micro_exact(obj.get("tick_size"));
-            let ltp_res = parse_probability_micro_exact(obj.get("last_trade_price"));
-            match (bids_res, asks_res, tick_res, ltp_res) {
-                (
-                    Ok((side1_present, side1_levels)),
-                    Ok((side2_present, side2_levels)),
-                    Ok(tick_size_micro),
-                    Ok(last_trade_price_micro),
-                ) => {
-                    let ignored: &[&str] = if cfg.keep_hashes { &[] } else { &["hash"] };
+            match (bids_res, asks_res) {
+                (Ok((side1_present, side1_levels)), Ok((side2_present, side2_levels))) => {
+                    let mut known_extras = Map::new();
+                    let tick_size_micro =
+                        parse_soft_aux_prob(obj, "tick_size", &mut known_extras, stats);
+                    let last_trade_price_micro =
+                        parse_soft_aux_prob(obj, "last_trade_price", &mut known_extras, stats);
+                    if cfg.keep_hashes
+                        && let Some(h) = obj.get("hash")
+                    {
+                        known_extras.insert("hash".to_owned(), h.clone());
+                    }
                     let inner_unknown = collect_unknown_map(
                         obj,
                         &[
@@ -685,9 +809,9 @@ fn decode_polymarket(
                             "tick_size",
                             "last_trade_price",
                         ],
-                        ignored,
+                        &["hash"],
                     );
-                    let extra = finalize_extra(inner_unknown, &empty_map, stats);
+                    let extra = finalize_extra(inner_unknown, &empty_map, known_extras, stats);
                     stats.book_snapshots += 1;
                     out.push(DecodedRow::BookSnapshot(BookSnapshotRow {
                         origin: Origin::from_frame(frame, batch_index, 0),
@@ -707,18 +831,19 @@ fn decode_polymarket(
                         extra,
                     }));
                 }
-                _ => {
+                (b_err, a_err) => {
+                    let prec = is_precision_err(&b_err) || is_precision_err(&a_err);
                     push_fallback(
                         frame,
                         batch_index,
                         0,
-                        "precision_fallback",
+                        prec,
                         Some(asset_id),
                         None,
                         None,
                         ex_ts,
+                        None,
                         raw_text.to_owned(),
-                        true,
                         stats,
                         out,
                     );
@@ -731,13 +856,13 @@ fn decode_polymarket(
                     frame,
                     batch_index,
                     0,
-                    "parse_fallback",
+                    false,
                     parent_market,
                     None,
                     None,
                     ex_ts,
+                    None,
                     raw_text.to_owned(),
-                    false,
                     stats,
                     out,
                 );
@@ -747,7 +872,9 @@ fn decode_polymarket(
             let s_res = parse_micro_exact(obj.get("size"));
             let fee_res = parse_micro_exact(obj.get("fee_rate_bps"));
             match (p_res, s_res, fee_res) {
-                (Ok(Some(price_micro)), Ok(Some(size_micro)), Ok(fee_rate_bps_micro)) => {
+                (Ok(Some(price_micro)), Ok(Some(size_micro)), Ok(fee_rate_bps_micro))
+                    if size_micro >= 0 =>
+                {
                     let inner_unknown = collect_unknown_map(
                         obj,
                         &[
@@ -764,13 +891,15 @@ fn decode_polymarket(
                         ],
                         &[],
                     );
-                    let extra = finalize_extra(inner_unknown, &empty_map, stats);
+                    let extra = finalize_extra(inner_unknown, &empty_map, Map::new(), stats);
                     stats.trades += 1;
                     out.push(DecodedRow::Trade(TradeRow {
                         origin: Origin::from_frame(frame, batch_index, 0),
                         market_id: asset_id,
                         parent_market_id: parent_market,
                         side: pm_side(obj.get("side").and_then(Value::as_str)),
+                        taker_outcome_side: None,
+                        taker_book_side: None,
                         price_micro,
                         size_micro,
                         fee_rate_bps_micro,
@@ -783,18 +912,21 @@ fn decode_polymarket(
                         extra,
                     }));
                 }
-                _ => {
+                (p_err, s_err, f_err) => {
+                    let prec = is_precision_err(&p_err)
+                        || is_precision_err(&s_err)
+                        || is_precision_err(&f_err);
                     push_fallback(
                         frame,
                         batch_index,
                         0,
-                        "precision_fallback",
+                        prec,
                         Some(asset_id),
                         None,
                         None,
                         ex_ts,
+                        None,
                         raw_text.to_owned(),
-                        true,
                         stats,
                         out,
                     );
@@ -803,16 +935,18 @@ fn decode_polymarket(
         }
         other => {
             stats.events_other += 1;
-            out.push(DecodedRow::Other(OtherEventRow {
-                origin: Origin::from_frame(frame, batch_index, 0),
-                kind: other.to_owned(),
-                direction: frame.direction.clone(),
-                market_id: text_field(obj, "asset_id").or(parent_market),
-                sid: None,
-                seq: None,
-                exchange_ts_ms: ex_ts,
-                payload_raw: raw_text.to_owned(),
-            }));
+            out.push(DecodedRow::Other(OtherEventRow::from_frame(
+                frame,
+                batch_index,
+                0,
+                other.to_owned(),
+                text_field(obj, "asset_id").or(parent_market),
+                None,
+                None,
+                ex_ts,
+                None,
+                raw_text.to_owned(),
+            )));
         }
     }
 }
@@ -840,9 +974,9 @@ fn decode_kalshi(
     let ticker = text_field(body, "market_ticker");
     let parent_market = text_field(body, "market_id");
     let exchange_clock = body.get("clock").and_then(Value::as_i64);
+    // Never fall back to `sending_ts_ms` (which is transport send time, kept in its own column).
     let ex_ts = parse_exchange_ts_ms(body.get("ts_ms"))
-        .or_else(|| parse_kalshi_ts_fallback_ms(body.get("ts")))
-        .or(sending_ts_ms);
+        .or_else(|| parse_kalshi_ts_fallback_ms(body.get("ts")));
 
     match kind {
         "orderbook_delta" => {
@@ -851,13 +985,13 @@ fn decode_kalshi(
                     frame,
                     batch_index,
                     0,
-                    "parse_fallback",
+                    false,
                     parent_market,
                     sid,
                     seq,
                     ex_ts,
+                    sending_ts_ms,
                     raw_text.to_owned(),
-                    false,
                     stats,
                     out,
                 );
@@ -869,13 +1003,13 @@ fn decode_kalshi(
                     frame,
                     batch_index,
                     0,
-                    "parse_fallback",
+                    false,
                     Some(market_id),
                     sid,
                     seq,
                     ex_ts,
+                    sending_ts_ms,
                     raw_text.to_owned(),
-                    false,
                     stats,
                     out,
                 );
@@ -906,7 +1040,7 @@ fn decode_kalshi(
                         ],
                         &[],
                     );
-                    let extra = finalize_extra(inner_unknown, &outer_unknown, stats);
+                    let extra = finalize_extra(inner_unknown, &outer_unknown, Map::new(), stats);
                     stats.book_updates += 1;
                     out.push(DecodedRow::BookUpdate(BookUpdateRow {
                         origin: Origin::from_frame(frame, batch_index, 0),
@@ -926,18 +1060,19 @@ fn decode_kalshi(
                         extra,
                     }));
                 }
-                _ => {
+                (p_err, d_err) => {
+                    let prec = is_precision_err(&p_err) || is_precision_err(&d_err);
                     push_fallback(
                         frame,
                         batch_index,
                         0,
-                        "precision_fallback",
+                        prec,
                         Some(market_id),
                         sid,
                         seq,
                         ex_ts,
+                        sending_ts_ms,
                         raw_text.to_owned(),
-                        true,
                         stats,
                         out,
                     );
@@ -950,19 +1085,18 @@ fn decode_kalshi(
                     frame,
                     batch_index,
                     0,
-                    "parse_fallback",
+                    false,
                     parent_market,
                     sid,
                     seq,
                     ex_ts,
+                    sending_ts_ms,
                     raw_text.to_owned(),
-                    false,
                     stats,
                     out,
                 );
                 return;
             };
-            // Kalshi snapshots may omit an empty side (allow_missing = true).
             let yes_res =
                 parse_levels(first(body, &["yes_dollars_fp", "yes_dollars", "yes"]), true);
             let no_res = parse_levels(first(body, &["no_dollars_fp", "no_dollars", "no"]), true);
@@ -989,7 +1123,7 @@ fn decode_kalshi(
                         ],
                         &[],
                     );
-                    let extra = finalize_extra(inner_unknown, &outer_unknown, stats);
+                    let extra = finalize_extra(inner_unknown, &outer_unknown, Map::new(), stats);
                     stats.book_snapshots += 1;
                     out.push(DecodedRow::BookSnapshot(BookSnapshotRow {
                         origin: Origin::from_frame(frame, batch_index, 0),
@@ -1009,18 +1143,19 @@ fn decode_kalshi(
                         extra,
                     }));
                 }
-                _ => {
+                (y_err, n_err) => {
+                    let prec = is_precision_err(&y_err) || is_precision_err(&n_err);
                     push_fallback(
                         frame,
                         batch_index,
                         0,
-                        "precision_fallback",
+                        prec,
                         Some(market_id),
                         sid,
                         seq,
                         ex_ts,
+                        sending_ts_ms,
                         raw_text.to_owned(),
-                        true,
                         stats,
                         out,
                     );
@@ -1033,13 +1168,13 @@ fn decode_kalshi(
                     frame,
                     batch_index,
                     0,
-                    "parse_fallback",
+                    false,
                     parent_market,
                     sid,
                     seq,
                     ex_ts,
+                    sending_ts_ms,
                     raw_text.to_owned(),
-                    false,
                     stats,
                     out,
                 );
@@ -1049,7 +1184,7 @@ fn decode_kalshi(
                 parse_probability_micro_exact(first(body, &["yes_price_dollars", "yes_price"]));
             let s_res = parse_micro_exact(first(body, &["count_fp", "count"]));
             match (p_res, s_res) {
-                (Ok(Some(price_micro)), Ok(Some(size_micro))) => {
+                (Ok(Some(price_micro)), Ok(Some(size_micro))) if size_micro >= 0 => {
                     let mut inner_unknown = collect_unknown_map(
                         body,
                         &[
@@ -1075,20 +1210,28 @@ fn decode_kalshi(
                         ],
                         &[],
                     );
-                    // Preserve discordant no_price if it doesn't equal 1 - yes_price.
                     if let Some(no_val) = first(body, &["no_price_dollars", "no_price"])
                         && parse_probability_micro_exact(Some(no_val))
                             != Ok(Some(MICRO_SCALE - price_micro))
                     {
                         inner_unknown.insert("no_price_discordant".to_owned(), no_val.clone());
                     }
-                    let extra = finalize_extra(inner_unknown, &outer_unknown, stats);
+                    let extra = finalize_extra(inner_unknown, &outer_unknown, Map::new(), stats);
+                    let taker_outcome_side = text_field(body, "taker_outcome_side");
+                    let taker_book_side = text_field(body, "taker_book_side");
+                    let side = kalshi_side(
+                        body.get("taker_side")
+                            .and_then(Value::as_str)
+                            .or(taker_outcome_side.as_deref()),
+                    );
                     stats.trades += 1;
                     out.push(DecodedRow::Trade(TradeRow {
                         origin: Origin::from_frame(frame, batch_index, 0),
                         market_id,
                         parent_market_id: parent_market,
-                        side: kalshi_side(body.get("taker_side").and_then(Value::as_str)),
+                        side,
+                        taker_outcome_side,
+                        taker_book_side,
                         price_micro,
                         size_micro,
                         fee_rate_bps_micro: None,
@@ -1101,18 +1244,19 @@ fn decode_kalshi(
                         extra,
                     }));
                 }
-                _ => {
+                (p_err, s_err) => {
+                    let prec = is_precision_err(&p_err) || is_precision_err(&s_err);
                     push_fallback(
                         frame,
                         batch_index,
                         0,
-                        "precision_fallback",
+                        prec,
                         Some(market_id),
                         sid,
                         seq,
                         ex_ts,
+                        sending_ts_ms,
                         raw_text.to_owned(),
-                        true,
                         stats,
                         out,
                     );
@@ -1121,16 +1265,18 @@ fn decode_kalshi(
         }
         other => {
             stats.events_other += 1;
-            out.push(DecodedRow::Other(OtherEventRow {
-                origin: Origin::from_frame(frame, batch_index, 0),
-                kind: other.to_owned(),
-                direction: frame.direction.clone(),
-                market_id: ticker.or_else(|| text_field(body, "event_ticker")),
+            out.push(DecodedRow::Other(OtherEventRow::from_frame(
+                frame,
+                batch_index,
+                0,
+                other.to_owned(),
+                ticker.or_else(|| text_field(body, "event_ticker")),
                 sid,
                 seq,
-                exchange_ts_ms: ex_ts,
-                payload_raw: raw_text.to_owned(),
-            }));
+                ex_ts,
+                sending_ts_ms,
+                raw_text.to_owned(),
+            )));
         }
     }
 }
