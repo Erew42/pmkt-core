@@ -106,6 +106,7 @@ include = [
 # Maturin includes the Python package (including py.typed and taxonomy JSON).
 exclude = [
   "**/__pycache__/**", "**/*.pyc", "src/pmkt/_build_info.json",
+  { path = "crates/pmkt-capture-convert/**", format = "sdist" },
   { path = "src/pmkt/_native*.so", format = "sdist" },
   { path = "src/pmkt/_native*.pyd", format = "sdist" },
 ]
