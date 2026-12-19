@@ -39,8 +39,8 @@
       "url": "https://docs.polymarket.com/api-reference/market-data/get-market-price"
     },
     {
-      "name": "clob-get-prices-history",
-      "url": "https://docs.polymarket.com/api-reference/markets/get-prices-history"
+      "name": "data-api-v2-prices-history",
+      "url": "https://docs.polymarket.com/api-reference/markets/get-a-tokens-price-history"
     },
     {
       "name": "clob-auth",

@@ -169,9 +169,7 @@ async def test_clob_retries_only_allowlisted_read_posts(
         path = request.url.path
         counts[path] = counts.get(path, 0) + 1
         status = 500 if counts[path] == 1 else 200
-        payload: object = [] if path == "/books" else {"history": {}}
-        if path == "/arbitrary":
-            payload = {"error": "temporary"}
+        payload: object = [] if path == "/books" else {"error": "temporary"}
         return httpx.Response(status, request=request, json=payload)
 
     client = AsyncClobClient(
@@ -181,13 +179,12 @@ async def test_clob_retries_only_allowlisted_read_posts(
     )
     try:
         assert await client.books(["token"]) == []
-        assert await client.batch_prices_history(["token"]) == {}
         with pytest.raises(httpx.HTTPStatusError):
             await client._http.request_json("POST", "/arbitrary", json={})
     finally:
         await client.close()
 
-    assert counts == {"/books": 2, "/batch-prices-history": 2, "/arbitrary": 1}
+    assert counts == {"/books": 2, "/arbitrary": 1}
 
 
 @pytest.mark.asyncio

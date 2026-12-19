@@ -62,6 +62,17 @@ operation. Built-in clients and custom providers use this one convention; old
 method signatures and private resolution methods are unsupported. Resolvers
 borrow supplied providers and do not close them.
 
+## Polymarket price history
+
+Polymarket retired the CLOB price-history routes in December 2026, so
+`AsyncClobClient.get_price_history`, `prices_history`, `batch_prices_history`, and
+`event_prices_history` are removed, together with `pmkt.models.PriceHistory`,
+`PriceHistoryPoint`, `pmkt.data.fetch_trade_history`, and
+`trade_history_dataframe`. Call `AsyncPolymarketDataClient.get_price_history` with
+the same arguments, once per token. `sampling_minutes` is now a bucket width of at
+most 1440, timestamps label bucket starts, and `result.source`, `result.dataset`,
+and the interpretation ID name the Data API.
+
 ## Results and evidence
 
 Book and history results have `result.provenance`, containing `observations`,

@@ -42,11 +42,11 @@ def test_openapi_parameters_match_contract() -> None:
                 assert actual[name] == bool(expectations.get("required", False))
 
 
-def test_public_clob_read_endpoints_are_in_openapi_contract() -> None:
+def test_public_market_data_endpoints_are_in_openapi_contract() -> None:
     spec = load_json(SPEC_PATH)
     paths = spec.get("paths", {})
 
-    for path in ("/book", "/price", "/midpoint", "/prices-history"):
+    for path in ("/book", "/price", "/midpoint", "/v2/prices-history"):
         assert path in paths
 
 

@@ -246,7 +246,7 @@ import sys
 sys.path.insert(0, sys.argv[1])
 
 import httpx
-from pmkt.exchanges.polymarket import AsyncClobClient, AsyncGammaClient, PolymarketFilter
+from pmkt.exchanges.polymarket import AsyncClobClient, AsyncGammaClient, AsyncPolymarketDataClient, PolymarketFilter
 
 
 def gamma_handler(request):
@@ -271,13 +271,6 @@ def gamma_handler(request):
 
 
 def clob_handler(request):
-    if request.url.path == "/prices-history":
-        assert request.url.params["market"] == "yes-token"
-        assert request.url.params["fidelity"] == "60"
-        return httpx.Response(
-            200,
-            json={"history": [{"t": 1767312000, "p": 0.45}]},
-        )
     assert request.url.path == "/book"
     assert request.url.params["token_id"] == "yes-token"
     return httpx.Response(
@@ -287,6 +280,19 @@ def clob_handler(request):
             "market": "condition",
             "bids": [{"price": "0.4", "size": "3"}],
             "asks": [{"price": "0.6", "size": "2"}],
+        },
+    )
+
+
+def data_handler(request):
+    assert request.url.path == "/v2/prices-history"
+    assert request.url.params["token_id"] == "yes-token"
+    assert request.url.params["bucket_seconds"] == "3600"
+    return httpx.Response(
+        200,
+        json={
+            "data": [{"timestamp": 1767312000, "price": 0.45, "resolution_seconds": 3600}],
+            "pagination": {"has_more": False, "next_cursor": None},
         },
     )
 
@@ -309,7 +315,11 @@ async def main():
         transport=httpx.MockTransport(clob_handler),
     ) as clob:
         book = await clob.get_book(instrument, depth=1, deadline_s=5.0)
-        history = await clob.get_price_history(
+    async with AsyncPolymarketDataClient(
+        base_url="https://data.example",
+        transport=httpx.MockTransport(data_handler),
+    ) as data:
+        history = await data.get_price_history(
             instrument,
             start=datetime(2026, 1, 2, tzinfo=timezone.utc),
             end=datetime(2026, 1, 2, tzinfo=timezone.utc) + timedelta(days=1),
@@ -426,7 +436,7 @@ from pmkt.catalog import CatalogQueryResult, CatalogSnapshot
 from pmkt.runtime import RequestPolicy
 from pmkt.config import PmktConfig
 from pmkt.exchanges.kalshi import AsyncKalshiClient, KalshiFilter, KalshiInstrumentRef, KalshiMarket, KalshiMarketRef
-from pmkt.exchanges.polymarket import AsyncClobClient, AsyncGammaClient, PolymarketFilter, PolymarketInstrumentRef, PolymarketMarket, PolymarketMarketRef
+from pmkt.exchanges.polymarket import AsyncClobClient, AsyncGammaClient, AsyncPolymarketDataClient, PolymarketFilter, PolymarketInstrumentRef, PolymarketMarket, PolymarketMarketRef
 from pmkt.records import BookSnapshot, CandleHistoryResult, DiscoveryResult, InstrumentRef, MarketRef, PriceHistoryResult
 from pmkt.resolution import KalshiResolutionResolver, PolygonCtfClient, PolymarketResolutionResolver, ResolutionRecord
 
@@ -444,6 +454,7 @@ config = PmktConfig()
 policy = RequestPolicy(max_attempts=2)
 gamma = AsyncGammaClient(config=config, timeout_s=5.0, request_policy=policy)
 clob = AsyncClobClient(config=config, timeout_s=5.0, request_policy=policy)
+data = AsyncPolymarketDataClient(config=config, timeout_s=5.0, request_policy=policy)
 kalshi = AsyncKalshiClient(config=config, timeout_s=5.0, request_policy=policy)
 ctf = PolygonCtfClient("https://rpc.example")
 poly_resolver = PolymarketResolutionResolver(gamma_client=gamma, clob_client=clob, ctf_client=ctf)
@@ -476,7 +487,7 @@ async def polymarket_workflow() -> None:
     )
     selected = detail.instrument_for_label("Yes")
     book: BookSnapshot = await clob.get_book(selected, depth=5, deadline_s=5.0)
-    history: PriceHistoryResult = await clob.get_price_history(
+    history: PriceHistoryResult = await data.get_price_history(
         poly_instrument,
         start=datetime(2026, 1, 1, tzinfo=timezone.utc),
         end=datetime(2026, 1, 2, tzinfo=timezone.utc),
@@ -533,7 +544,7 @@ from pmkt import _native
 from pmkt.catalog import CatalogSnapshot
 from pmkt.config import PmktConfig
 from pmkt.exchanges.kalshi import AsyncKalshiClient, KalshiInstrumentRef, KalshiMarketRef
-from pmkt.exchanges.polymarket import AsyncClobClient, AsyncGammaClient, PolymarketInstrumentRef, PolymarketMarketRef
+from pmkt.exchanges.polymarket import AsyncClobClient, AsyncGammaClient, AsyncPolymarketDataClient, PolymarketInstrumentRef, PolymarketMarketRef
 from pmkt.resolution import KalshiResolutionResolver, PolymarketResolutionResolver
 
 native_shard = _native.ShardFeed("polymarket", "s", ["id"])
@@ -552,23 +563,24 @@ AsyncKalshiClient(config=config, request_policy="bad")
 async def invalid_polymarket_calls() -> None:
     gamma = AsyncGammaClient(config=config)
     clob = AsyncClobClient(config=config)
+    data = AsyncPolymarketDataClient(config=config)
     await gamma.discover_markets(filters="bad")
     await gamma.get_market("market")
     await clob.get_book(PolymarketMarketRef("market"))
     await clob.get_book(PolymarketInstrumentRef("token"), depth="one")
     await clob.get_book(PolymarketInstrumentRef("token"), deadline_s=None)
-    await clob.get_price_history(
+    await data.get_price_history(
         KalshiInstrumentRef(KalshiMarketRef("ticker"), "yes"),
         start=datetime(2026, 1, 1, tzinfo=timezone.utc),
         end=datetime(2026, 1, 2, tzinfo=timezone.utc),
         sampling_minutes=60,
     )
-    await clob.get_price_history(
+    await data.get_price_history(
         PolymarketInstrumentRef("token"),
         start=datetime(2026, 1, 1, tzinfo=timezone.utc),
         end=datetime(2026, 1, 2, tzinfo=timezone.utc),
     )
-    await clob.get_price_history(
+    await data.get_price_history(
         PolymarketInstrumentRef("token"),
         start=datetime(2026, 1, 1, tzinfo=timezone.utc),
         end=datetime(2026, 1, 2, tzinfo=timezone.utc),

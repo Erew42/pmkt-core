@@ -607,7 +607,7 @@ class BookSnapshot:
 
 @dataclass(frozen=True)
 class SampledPricePoint:
-    """One sourced CLOB sample, with no implied trade or quote meaning."""
+    """One sourced price at its bucket start, with no implied trade or quote meaning."""
 
     timestamp_utc: datetime
     price: float
@@ -716,7 +716,7 @@ class HistoryCoverage:
 
 @dataclass(frozen=True)
 class PriceHistoryResult:
-    """Normalized sampled CLOB history with retained provenance and coverage."""
+    """Normalized bucketed price history with retained provenance and coverage."""
 
     provenance: ResultProvenance
     instrument: PolymarketInstrumentRef

@@ -11,10 +11,9 @@ parameter optional while describing the feed as user-anchored.
 
 What it checks:
 - Gamma `/markets` returns JSON and yields a CLOB token id.
-- CLOB `/book`, `/price`, `/midpoint`, and `/prices-history` return JSON with
-  stable keys; `/prices-history` is queried with
-  `market=<token_id>&interval=1d`, requires a `history` key, and is skipped only
-  on 404.
+- CLOB `/book`, `/price`, and `/midpoint` return JSON with stable keys.
+- Data API `/v2/prices-history` answers a one-day window of hourly buckets for
+  the same token with `data` and `pagination` keys.
 - Data API `/v2/oi` uses the selected market's condition ID and returns a `data`
   envelope with `condition_id` rows and finite, nonnegative USD values. Omitted
   conditions are allowed and stay distinct from observed zeros.
@@ -43,10 +42,8 @@ Options:
   book. Default: `3`.
 - `--json`: print a machine-readable JSON summary instead of the text summary.
 
-Expected output is a timestamped summary, the token id used for CLOB checks, and
-one line per checked endpoint. A skipped `/prices-history` check with 404 is not
-treated as failure because not every active token has historical data available
-through that endpoint.
+Expected output is a timestamped summary, the token id used for the token checks,
+and one line per checked endpoint.
 
 `scripts/update_openapi_examples.py` also captures `/v2/oi` for the condition
 returned by `/book`. Its `--data-base-url` override and generated manifest

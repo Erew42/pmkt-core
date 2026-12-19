@@ -172,7 +172,7 @@ Import `RequestPolicy` and `OperationExpiry` from `pmkt.runtime`.
 positive integers are required. It applies to idempotent methods and to
 requests carrying an idempotency header; other requests get one attempt unless
 `retry_non_idempotent_methods=True`. The old retry-name alias is removed. CLOB
-retries read-only POSTs only for `/books` and `/batch-prices-history`; the Kalshi
+retries read-only POSTs only for `/books`; the Kalshi
 pre-authentication GET-only boundary remains unchanged. REST `timeout_s` must
 be finite and positive.
 
@@ -315,30 +315,41 @@ the constraint fields. The time of the last constraint change remains unknown.
 The typed constraints retain the precision of numeric wire values. Raw
 attachments keep standard JSON-compatible types. [CLOB order size and tick](https://docs.polymarket.com/trading/place-orders)
 
-Fetch sampled CLOB prices for one selected outcome token with an explicit UTC
-window and sampling request:
+Fetch bucketed prices for one selected outcome token from the Data API with an
+explicit UTC window and bucket width:
 
 ```python
 from datetime import datetime, timezone
 
-history: PriceHistoryResult = await clob.get_price_history(
-    instrument,
-    start=datetime(2026, 1, 1, tzinfo=timezone.utc),
-    end=datetime(2026, 1, 2, tzinfo=timezone.utc),
-    sampling_minutes=60,
-    max_points=10_000,
-    deadline_s=10.0,
-)
+from pmkt.exchanges.polymarket import AsyncPolymarketDataClient
+
+async with AsyncPolymarketDataClient() as data:
+    history: PriceHistoryResult = await data.get_price_history(
+        instrument,
+        start=datetime(2026, 1, 1, tzinfo=timezone.utc),
+        end=datetime(2026, 2, 1, tzinfo=timezone.utc),
+        sampling_minutes=180,
+        max_points=10_000,
+        deadline_s=30.0,
+    )
 ```
 
 Both bounds must be timezone-aware and are converted to UTC before ordering,
-including ambiguous daylight-saving folds. `sampling_minutes` maps directly to
-the native `fidelity` parameter. The adapter sends one explicit-window request;
-the upstream documentation states no per-request maximum span, so this method
-does not claim or impose a vendor chunk size. Integer request markers are
-widened only enough for the endpoint's strict `startTs` and `endTs`
-comparisons, then points are selected locally with
-`start <= timestamp < end`.
+including ambiguous daylight-saving folds. `sampling_minutes` is the bucket
+width, from 1 to 1440. The venue accepts at most 15 days per request, so longer
+windows become several requests that meet on the bucket grid. Points are selected
+locally with `start <= timestamp < end`, and each timestamp is the start of its
+bucket.
+
+Fine buckets expire: the venue keeps 1-minute history for at least 7 days,
+5-minute for 60, and 30-minute for 90; 3-hour and 12-hour buckets are permanent.
+A bucket finer than the retained history returns no points and no error, so use
+`sampling_minutes=180` or more for older windows.
+
+The venue ends every series with zero-width rows: the latest raw tick and, once
+the market has settled, the payout, even when the window ended before settlement.
+They are counted in `coverage.synthetic_rows` and never returned as prices. Use
+`pmkt.resolution` for outcomes.
 
 Returned `SampledPricePoint` values are sorted and immutable. Equal points at
 one token/timestamp key collapse. The default `invalid_rows="raise"` fails on
@@ -349,20 +360,20 @@ after reconciliation and containment; overflow raises
 `ResultLimitExceededError` and never returns a shortened success.
 
 `HistoryCoverage` partitions every source row into accepted, rejected,
-nonconflicting duplicate, or outside-window counts. `conflicting_rows` is a
-subset of rejected rows. Reconciliation precedes containment, so strict mode
-also detects a conflicting key in the widened query margin. In report mode all
+nonconflicting duplicate, outside-window, or synthetic counts. `conflicting_rows`
+is a subset of rejected rows. Reconciliation precedes containment, so strict mode
+also detects a conflicting key outside the requested window. In report mode all
 occurrences of that key are rejected; every occurrence of a nonconflicting key
 outside the requested window is counted as outside-window. This distinguishes
 a source-empty response from an all-rejected response. Coverage retains the
-requested bounds, transmitted query markers, dataset, and observed returned
+requested bounds, one query window per request, dataset, and observed returned
 extent; the owning result retains request observations under `provenance`. A
-successful request sets `requests_complete=True`, while
-`source_completeness` remains `"unknown"`: one HTTP response does not prove the
+successful walk sets `requests_complete=True`, while
+`source_completeness` remains `"unknown"`: the responses do not prove the
 venue supplied every possible sample.
 
-`price_basis="venue_defined"` reflects the qualified evidence. Fidelity does
-not promise a regular grid, and these rows are not represented as trades,
+`price_basis="venue_defined"` reflects the qualified evidence. The bucket width
+does not promise a regular grid, and these rows are not represented as trades,
 quotes, sizes, volume, depth, or executable prices. `to_arrow()` and
 `to_pandas()` load optional dependencies only when called. Both preserve typed
 UTC timestamp columns for empty results and attach result metadata to the
@@ -752,15 +763,11 @@ workflow contract.
 
 `AsyncClobClient` retains `book(token_id)`, `books(token_ids)`,
 `clob_market_info(condition_id)`, `price(token_id, side)`,
-`midpoint(token_id)`, `fee_rate(token_id)`, `prices_history(...)`,
-`batch_prices_history(...)`, and `event_prices_history(...)`. A `book` result is
+`midpoint(token_id)`, and `fee_rate(token_id)`. A `book` result is
 one token snapshot represented by `pmkt.models.OrderBook`; `books` preserves the
-server response as a list of token snapshots. `prices_history` returns one
-`PriceHistory` series whose points contain Unix seconds and a sampled price.
-These are native endpoint results. The supported typed current snapshot is the
-separate `get_book` method described above. The supported normalized sampled
-history is the separate `get_price_history` method; native methods keep their
-existing signatures, interval suppression, models, and validation.
+server response as a list of token snapshots. These are native endpoint results.
+The supported typed current snapshot is the separate `get_book` method described
+above. Price history is read through `AsyncPolymarketDataClient`.
 
 `AsyncKalshiClient` retains:
 
@@ -790,10 +797,9 @@ network transport.
 
 ## Models, resolution, and errors
 
-The retained wire models are `Event`, `Market`, `Order`, `OrderBook`,
-`PriceHistory`, and `PriceHistoryPoint` from `pmkt.models`. They validate the
-fields currently declared by the models and allow additional upstream fields;
-they are not canonical persisted records.
+The retained wire models are `Event`, `Market`, `Order`, and `OrderBook` from
+`pmkt.models`. They validate the fields currently declared by the models and
+allow additional upstream fields; they are not canonical persisted records.
 
 `pmkt.resolution` exports `PolymarketResolutionResolver`,
 `KalshiResolutionResolver`, `PolygonCtfClient`, `EvmRpcError`,
@@ -993,13 +999,9 @@ new version and an explicit lifecycle decision. `pmkt.data.storage.read_parquet`
 and `write_parquet` retain their current file-level storage contract.
 
 The following `pmkt.data` conveniences are inherited rather than promoted:
-`find_event_by_slug`, `fetch_trade_history`, `trade_history_dataframe`,
-`iter_order_book_metrics`, `order_book_summary_dataframe`,
+`find_event_by_slug`, `iter_order_book_metrics`, `order_book_summary_dataframe`,
 `collect_order_book_summaries_parquet`, `batched`, `compute_features`,
-`join_market_metadata`, and `logit`, plus their defaults. In particular,
-`fetch_trade_history` returns sampled prices, not exchange trades; absent size
-remains absent. Keep the import for compatibility, but do not use that name in
-new quickstarts.
+`join_market_metadata`, and `logit`, plus their defaults.
 
 ### Local SQLite WAL files
 

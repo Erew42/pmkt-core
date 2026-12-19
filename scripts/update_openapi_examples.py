@@ -230,14 +230,14 @@ async def run() -> int:
         )
         record_example("/midpoint", midpoint, midpoint_params)
 
-        prices_history_params = {"market": token_id, "interval": "1d"}
+        prices_history_params = {"token_id": token_id, "interval": "1d"}
         prices_history = await fetch_json(
-            clob_client,
-            "/prices-history",
+            data_client,
+            "/v2/prices-history",
             params=prices_history_params,
         )
         record_example(
-            "/prices-history",
+            "/v2/prices-history",
             prices_history,
             prices_history_params,
         )

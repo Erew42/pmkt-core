@@ -120,7 +120,6 @@
         "depth_row",
         "event_row",
         "feed_health_row",
-        "fetch_trade_history",
         "find_event_by_slug",
         "get_table_spec",
         "infer_and_validate_frame",
@@ -158,7 +157,6 @@
         "topbook_row",
         "tracking_health_row",
         "tracking_match_row",
-        "trade_history_dataframe",
         "trade_row",
         "validate_frame",
         "validate_run_manifest"
@@ -169,13 +167,11 @@
         "batched": "advanced",
         "collect_order_book_summaries_parquet": "advanced",
         "compute_features": "advanced",
-        "fetch_trade_history": "advanced",
         "find_event_by_slug": "advanced",
         "iter_order_book_metrics": "advanced",
         "join_market_metadata": "advanced",
         "logit": "advanced",
-        "order_book_summary_dataframe": "advanced",
-        "trade_history_dataframe": "advanced"
+        "order_book_summary_dataframe": "advanced"
       }
     },
     "pmkt.errors": {
@@ -602,14 +598,6 @@
     },
     {
       "path": "pmkt.models.OrderBook",
-      "tier": "native"
-    },
-    {
-      "path": "pmkt.models.PriceHistory",
-      "tier": "native"
-    },
-    {
-      "path": "pmkt.models.PriceHistoryPoint",
       "tier": "native"
     },
     {
