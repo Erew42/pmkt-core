@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from pmkt.exchanges.polymarket.data_api import (
+        AsyncPolymarketDataClient as AsyncPolymarketDataClient,
         PolymarketActivityPage as PolymarketActivityPage,
         PolymarketHolder as PolymarketHolder,
         PolymarketHolderGroup as PolymarketHolderGroup,
