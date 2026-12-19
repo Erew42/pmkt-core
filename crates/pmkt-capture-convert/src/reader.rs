@@ -590,19 +590,9 @@ pub fn stream_raw_file(
     Ok(count)
 }
 
-/// Stream a verified session directory in chunk order, mirroring `raw_reader.read_session`.
-pub fn stream_session(
-    inventory: &SessionInventory,
-    verify: bool,
-    mut on_item: impl FnMut(StreamItem) -> Result<()>,
-) -> Result<Vec<String>> {
-    (0..inventory.chunks.len())
-        .map(|i| inventory.stream_chunk(i, verify, &mut on_item))
-        .collect()
-}
-
 impl SessionInventory {
-    /// Check the link to the preceding manifest and emit any gap before this chunk's frames.
+    /// Read one chunk like `raw_reader.read_session`: check its link to the preceding manifest
+    /// and emit any gap before its frames.
     pub(crate) fn stream_chunk(
         &self,
         position: usize,
