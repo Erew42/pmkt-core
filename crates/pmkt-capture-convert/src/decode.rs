@@ -82,9 +82,10 @@ pub struct BookSnapshotRow {
     pub last_trade_price_micro: Option<i64>,
     pub side1_present: bool,
     pub side2_present: bool,
-    /// Polymarket bids / Kalshi native yes bids (deduplicated keeping last per price).
+    /// Polymarket bids / Kalshi `yes` ladder (last size kept per price).
     pub side1_levels: Vec<PriceLevel>,
-    /// Polymarket asks / Kalshi native no bids (deduplicated keeping last per price).
+    /// Polymarket asks / Kalshi `no` ladder, priced as received (YES-price asks when
+    /// subscribed with `use_yes_price`, which every pmkt recorder does; see README).
     pub side2_levels: Vec<PriceLevel>,
     pub extra: Option<String>,
 }
@@ -315,9 +316,7 @@ fn parse_levels(
         if size_micro < 0 {
             return Err(ParseError::OutOfRange);
         }
-        if size_micro == 0 {
-            ladder.remove(&price_micro);
-        } else {
+        if size_micro > 0 {
             ladder.insert(price_micro, size_micro);
         }
     }

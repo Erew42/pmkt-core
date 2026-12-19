@@ -2,14 +2,24 @@
 
 Standalone Rust batch converter that reads verified `pmkt` raw WebSocket capture sessions (`.jsonl.gz` or `.jsonl.zst` plus `.manifest.json` hash chains) and emits 4 Zstandard-compressed Parquet tables:
 
-- `book_updates.parquet` — Polymarket `price_change` (`size_abs`) and Kalshi `orderbook_delta` (`size_delta`), sorted per row group by `(market_id, conn_epoch, local_frame_seq, batch_index, item_idx)`.
-- `book_snapshots.parquet` — 1 row per snapshot with `side1_present`/`side2_present` and nested `List<Struct<price, size>>` ladders (Polymarket `bids`/`asks`, Kalshi native `yes`/`no`).
+- `book_updates.parquet` — Polymarket `price_change` (`size_abs`) and Kalshi `orderbook_delta` (`size_delta`).
+- `book_snapshots.parquet` — 1 row per snapshot with `side1_present`/`side2_present` and nested `List<Struct<price, size>>` ladders (Polymarket `bids`/`asks`, Kalshi `yes`/`no`).
 - `trades.parquet` — Polymarket `last_trade_price` and Kalshi `trade` (retaining `taker_side`, `taker_outcome_side`, and `taker_book_side`).
 - `events_other.parquet` — control frames, capture gaps (`chunk_gap`, `seq_gap`, `queue_gap`, `disk_pause_gap`), lifecycle/metadata events, and any fail-closed `precision_fallback` / `parse_fallback` payloads.
 
-All 4 tables are always emitted (schema-only Parquet files when a table has 0 rows), and output directories must be fresh or empty so each output directory represents one consistent generation. Prices and sizes are stored as Parquet `Decimal(18, 6)` backed by physical `INT64` (exact to 6 fractional digits; values exceeding 6 fractional digits fail closed into `events_other` rather than rounding).
+All 4 tables are always emitted (schema-only Parquet files when a table has 0 rows) with rows in receipt order, and output directories must be fresh or empty so each output directory represents one consistent generation. Prices and sizes are stored as Parquet `Decimal(18, 6)` backed by physical `INT64` (exact to 6 fractional digits; values exceeding 6 fractional digits fail closed into `events_other` rather than rounding).
 
 This crate is intentionally excluded from the root Python/maturin Cargo workspace so `pmkt-engine`, `pmkt-py`, and Python wheels/sdists do not depend on Arrow or Parquet.
+
+## Reading the tables
+
+The tables hold what the venue sent. They do not say whether a book was still valid at a given moment.
+
+- **Kalshi `no` side:** `side` / `side2_levels` keep the price as received. pmkt recorders subscribe with `use_yes_price=true`, so `no` levels are already **YES-price asks**: best ask = `min(side2 price)`, not `1 - max(side2 price)`. The mode is in the `connected` or `subscription` payloads of `events_other` when the recorder wrote them.
+- **Rebuilding a book:** process rows of one `shard_id` in `(local_frame_seq, batch_index, item_idx)` order. Start from a snapshot and drop the book when `conn_epoch` changes. Also drop it at a `chunk_gap`, `queue_gap`, `disk_pause_gap` or `seq_gap` row in `events_other`, until the next snapshot. A book ends at `disconnected` or at its `market_resolved` row. `pmkt.streaming.RawCaptureReplay` applies the exact rules on the raw session.
+- **Polymarket `best_bid` / `best_ask`:** quotes the venue attached to the change. Within a burst they can be a few rows ahead of the rebuilt depth.
+- **`events_other.market_id`:** the token or ticker when the message names one, otherwise the Polymarket condition ID. `new_market` and `market_resolved` list their tokens in `payload_raw.assets_ids`.
+- **`verified`** covers the chunks that are present. Check `incomplete_files` and `stats.chunk_gaps` in `conversion_summary.json` for missing ones.
 
 ## Usage
 

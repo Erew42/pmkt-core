@@ -28,7 +28,6 @@ static STAGE_COUNTER: AtomicU64 = AtomicU64::new(0);
 pub struct ConvertOptions {
     pub verify: bool,
     pub keep_hashes: bool,
-    pub sort_book_updates: bool,
     pub zstd_level: i32,
     pub row_group_rows: usize,
     pub write_summary: bool,
@@ -39,7 +38,6 @@ impl Default for ConvertOptions {
         Self {
             verify: true,
             keep_hashes: false,
-            sort_book_updates: true,
             zstd_level: 3,
             row_group_rows: 250_000,
             write_summary: true,
@@ -192,7 +190,6 @@ pub fn convert_session(
         WriterConfig {
             zstd_level: opts.zstd_level,
             row_group_rows: opts.row_group_rows,
-            sort_book_updates: opts.sort_book_updates,
             metadata,
         },
     )?;
@@ -281,7 +278,6 @@ pub fn convert_files(
         WriterConfig {
             zstd_level: opts.zstd_level,
             row_group_rows: opts.row_group_rows,
-            sort_book_updates: opts.sort_book_updates,
             metadata,
         },
     )?;

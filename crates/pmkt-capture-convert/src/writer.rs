@@ -29,7 +29,6 @@ const MAX_OTHER_BUFFER_BYTES: usize = 32 * 1024 * 1024;
 pub struct WriterConfig {
     pub zstd_level: i32,
     pub row_group_rows: usize,
-    pub sort_book_updates: bool,
     pub metadata: BTreeMap<String, String>,
 }
 
@@ -38,7 +37,6 @@ impl Default for WriterConfig {
         Self {
             zstd_level: 3,
             row_group_rows: 250_000,
-            sort_book_updates: true,
             metadata: BTreeMap::new(),
         }
     }
@@ -244,7 +242,6 @@ impl AtomicParquetWriter {
         cfg: &WriterConfig,
         max_row_group_rows: usize,
         delta_cols: &[&str],
-        sort_order: &str,
     ) -> Result<Self> {
         let final_path = out_dir.join(format!("{table_name}.parquet"));
         let tmp_path = out_dir.join(format!("{table_name}.parquet.tmp"));
@@ -254,7 +251,6 @@ impl AtomicParquetWriter {
                 CONVERTER_VERSION.to_owned(),
             ),
             KeyValue::new("pmkt.table".to_owned(), table_name.to_owned()),
-            KeyValue::new("pmkt.sort_order".to_owned(), sort_order.to_owned()),
         ];
         for (k, v) in &cfg.metadata {
             kv.push(KeyValue::new(k.clone(), v.clone()));
@@ -347,12 +343,6 @@ impl TableWriterSet {
         let snapshot_row_group_rows = (rg_rows / 10)
             .clamp(1, MAX_SNAPSHOT_ROW_GROUP_ROWS)
             .min(rg_rows);
-        let updates_sort = if cfg.sort_book_updates {
-            "per_row_group:market_id,conn_epoch,local_frame_seq,batch_index,item_idx"
-        } else {
-            "receipt_order"
-        };
-
         let updates_writer = AtomicParquetWriter::open(
             &stage_dir,
             "book_updates",
@@ -360,7 +350,6 @@ impl TableWriterSet {
             &cfg,
             rg_rows,
             &["seq", "exchange_ts_ms", "sending_ts_ms", "exchange_clock"],
-            updates_sort,
         )?;
         let snapshots_writer = AtomicParquetWriter::open(
             &stage_dir,
@@ -369,7 +358,6 @@ impl TableWriterSet {
             &cfg,
             snapshot_row_group_rows,
             &["seq", "exchange_ts_ms", "sending_ts_ms", "exchange_clock"],
-            "receipt_order",
         )?;
         let trades_writer = AtomicParquetWriter::open(
             &stage_dir,
@@ -378,7 +366,6 @@ impl TableWriterSet {
             &cfg,
             rg_rows,
             &["seq", "exchange_ts_ms", "sending_ts_ms"],
-            "receipt_order",
         )?;
         let other_writer = AtomicParquetWriter::open(
             &stage_dir,
@@ -387,7 +374,6 @@ impl TableWriterSet {
             &cfg,
             rg_rows,
             &["seq", "exchange_ts_ms", "sending_ts_ms"],
-            "receipt_order",
         )?;
 
         Ok(Self {
@@ -445,16 +431,6 @@ impl TableWriterSet {
     fn flush_updates(&mut self) -> Result<()> {
         if self.updates_buf.is_empty() {
             return Ok(());
-        }
-        if self.cfg.sort_book_updates {
-            self.updates_buf.sort_by(|a, b| {
-                a.market_id
-                    .cmp(&b.market_id)
-                    .then_with(|| a.origin.conn_epoch.cmp(&b.origin.conn_epoch))
-                    .then_with(|| a.origin.local_frame_seq.cmp(&b.origin.local_frame_seq))
-                    .then_with(|| a.origin.batch_index.cmp(&b.origin.batch_index))
-                    .then_with(|| a.origin.item_idx.cmp(&b.origin.item_idx))
-            });
         }
         let n = self.updates_buf.len();
         let mut orig = OriginBuilders::with_capacity(n);

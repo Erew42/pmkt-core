@@ -1,5 +1,6 @@
 //! Verified reader for pmkt raw WebSocket capture sessions and standalone chunk files.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::fs::{self, File};
@@ -507,77 +508,67 @@ fn wrap_chunk_reader(file: File, path: &Path) -> Result<Box<dyn BufRead>> {
     }
 }
 
-fn parse_frame_line(line: &str, path: &Path) -> Result<RawFrame> {
-    let obj = parse_unique_json_object(line, path)?;
-    let schema = req_str(&obj, "schema", path)?;
-    let venue_str = req_str(&obj, "venue", path)?;
-    let recording_id = req_str(&obj, "recording_id", path)?.to_owned();
-    let conn_gen_u64 = req_u64(&obj, "connection_generation", path)?;
-    let connection_generation = u32::try_from(conn_gen_u64).map_err(|_| {
-        anyhow::anyhow!(
-            "{}: connection_generation outside u32 range",
-            path.display()
-        )
-    })?;
-    let local_frame_seq = req_i64(&obj, "local_frame_seq", path)?;
-    let received_utc = req_str(&obj, "received_utc", path)?;
-    let received_monotonic_ns = req_u64(&obj, "received_monotonic_ns", path)?;
-    let frame_type = req_str(&obj, "frame_type", path)?.to_owned();
-    let direction = req_str(&obj, "direction", path)?.to_owned();
-    let payload_raw = req_str(&obj, "payload_raw", path)?.to_owned();
+/// One recorded line. Serde rejects a repeated field, as `raw_reader` does, without
+/// building a generic JSON map for every frame.
+#[derive(Deserialize)]
+struct Envelope<'a> {
+    #[serde(borrow)]
+    schema: Cow<'a, str>,
+    venue: Venue,
+    recording_id: String,
+    connection_generation: u32,
+    local_frame_seq: i64,
+    #[serde(borrow)]
+    received_utc: Cow<'a, str>,
+    received_monotonic_ns: u64,
+    frame_type: String,
+    direction: String,
+    payload_raw: String,
+    shard_id: Option<String>,
+    recv_ts_ns: Option<i64>,
+}
 
-    let venue = Venue::from_str_strict(venue_str)?;
-    let expected_schema = format!("{}.public_raw_frame.v1", venue.as_str());
-    if schema != expected_schema {
-        bail!(
-            "{}: unexpected frame schema {:?} (expected {:?})",
-            path.display(),
-            schema,
-            expected_schema
-        );
+fn parse_frame_line(line: &str, path: &Path) -> Result<RawFrame> {
+    let e: Envelope =
+        serde_json::from_str(line).with_context(|| format!("{}: invalid frame", path.display()))?;
+    if e.schema.strip_suffix(".public_raw_frame.v1") != Some(e.venue.as_str()) {
+        bail!("{}: unexpected frame schema {:?}", path.display(), e.schema);
     }
-    if recording_id.is_empty() {
+    if e.recording_id.is_empty() {
         bail!("{}: empty recording_id in frame envelope", path.display());
     }
 
-    // Mirror raw_reader.py:266-274 managed-frame validation.
-    let (is_managed, shard_id, recv_utc_ns) =
-        if obj.contains_key("recv_ts_ns") || obj.contains_key("shard_id") {
-            let shard_id = match obj.get("shard_id") {
-                None | Some(Value::Null) => {
-                    if direction != "local" || frame_type != "queue_gap" {
-                        bail!("{}: missing shard_id on managed frame", path.display());
-                    }
-                    None
-                }
-                Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
-                _ => bail!("{}: invalid shard_id on managed frame", path.display()),
-            };
-            let recv_ts_ns = req_i64(&obj, "recv_ts_ns", path)?;
-            (true, shard_id, recv_ts_ns)
-        } else {
-            let ns = parse_iso_utc_ns(received_utc).map_err(|_| {
-                anyhow::anyhow!(
-                    "{}: invalid received_utc {:?}",
-                    path.display(),
-                    received_utc
-                )
-            })?;
-            (false, None, ns)
-        };
+    // Mirror raw_reader.py managed-frame validation.
+    let is_managed = e.recv_ts_ns.is_some() || e.shard_id.is_some();
+    let recv_utc_ns = if is_managed {
+        let session_wide = e.direction == "local" && e.frame_type == "queue_gap";
+        if e.shard_id.as_deref().map_or(!session_wide, str::is_empty) {
+            bail!("{}: missing shard_id on managed frame", path.display());
+        }
+        e.recv_ts_ns
+            .with_context(|| format!("{}: missing recv_ts_ns", path.display()))?
+    } else {
+        parse_iso_utc_ns(&e.received_utc).map_err(|_| {
+            anyhow::anyhow!(
+                "{}: invalid received_utc {:?}",
+                path.display(),
+                e.received_utc
+            )
+        })?
+    };
 
     Ok(RawFrame {
-        venue,
-        recording_id,
+        venue: e.venue,
+        recording_id: e.recording_id,
         is_managed,
-        shard_id,
-        connection_generation,
-        local_frame_seq,
+        shard_id: e.shard_id,
+        connection_generation: e.connection_generation,
+        local_frame_seq: e.local_frame_seq,
         recv_utc_ns,
-        recv_mono_ns: received_monotonic_ns,
-        frame_type,
-        direction,
-        payload_raw,
+        recv_mono_ns: e.received_monotonic_ns,
+        frame_type: e.frame_type,
+        direction: e.direction,
+        payload_raw: e.payload_raw,
     })
 }
 

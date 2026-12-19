@@ -30,10 +30,6 @@ struct Cli {
     #[arg(long)]
     keep_hashes: bool,
 
-    /// Keep receipt order in book_updates instead of sorting each row group by market_id.
-    #[arg(long)]
-    no_sort: bool,
-
     /// Zstd compression level (1-22, default 3).
     #[arg(long, default_value_t = 3)]
     zstd_level: i32,
@@ -48,7 +44,6 @@ fn main() -> Result<()> {
     let opts = ConvertOptions {
         verify: !cli.no_verify,
         keep_hashes: cli.keep_hashes,
-        sort_book_updates: !cli.no_sort,
         zstd_level: cli.zstd_level,
         row_group_rows: cli.row_group_rows,
         write_summary: true,
