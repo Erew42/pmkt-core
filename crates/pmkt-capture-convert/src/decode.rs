@@ -181,6 +181,7 @@ pub enum DecodedRow {
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct DecodeStats {
     pub frames_read: u64,
+    pub local_heartbeats_skipped: u64,
     pub book_updates: u64,
     pub book_snapshots: u64,
     pub trades: u64,
@@ -189,6 +190,21 @@ pub struct DecodeStats {
     pub precision_fallbacks: u64,
     pub parse_fallbacks: u64,
     pub unknown_field_rows: u64,
+}
+
+impl DecodeStats {
+    pub(crate) fn merge(&mut self, other: Self) {
+        self.frames_read += other.frames_read;
+        self.local_heartbeats_skipped += other.local_heartbeats_skipped;
+        self.book_updates += other.book_updates;
+        self.book_snapshots += other.book_snapshots;
+        self.trades += other.trades;
+        self.events_other += other.events_other;
+        self.chunk_gaps += other.chunk_gaps;
+        self.precision_fallbacks += other.precision_fallbacks;
+        self.parse_fallbacks += other.parse_fallbacks;
+        self.unknown_field_rows += other.unknown_field_rows;
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -377,6 +393,11 @@ pub fn decode_frame(
     out: &mut Vec<DecodedRow>,
 ) {
     stats.frames_read += 1;
+
+    if frame.frame_type == "heartbeat" && frame.direction == "local" {
+        stats.local_heartbeats_skipped += 1;
+        return;
+    }
 
     if frame.frame_type != "text" || frame.direction != "received" {
         stats.events_other += 1;

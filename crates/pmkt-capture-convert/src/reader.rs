@@ -596,36 +596,39 @@ pub fn stream_session(
     verify: bool,
     mut on_item: impl FnMut(StreamItem) -> Result<()>,
 ) -> Result<Vec<String>> {
-    let mut verified_hashes = Vec::with_capacity(inventory.chunks.len());
-    let mut expected_venue: Option<Venue> = None;
-    let mut expected_recording: Option<String> = None;
-    let mut prev_index: u64 = 0;
-    let mut prev_hash: Option<String> = None;
-    let mut prev_last_seq: Option<i64> = None;
+    (0..inventory.chunks.len())
+        .map(|i| inventory.stream_chunk(i, verify, &mut on_item))
+        .collect()
+}
 
-    for chunk in &inventory.chunks {
+impl SessionInventory {
+    /// Check the link to the preceding manifest and emit any gap before this chunk's frames.
+    pub(crate) fn stream_chunk(
+        &self,
+        position: usize,
+        verify: bool,
+        mut on_item: impl FnMut(StreamItem) -> Result<()>,
+    ) -> Result<String> {
+        let chunk = &self.chunks[position];
+        let previous = self.chunks[..position].last();
+        let prev_index = previous.map_or(0, |c| c.index);
+        let prev_last_seq = previous.map(|c| c.manifest.last_frame_seq);
         let m = &chunk.manifest;
         let venue = Venue::from_str_strict(&m.venue)?;
 
-        if let Some(v) = expected_venue {
-            if v != venue {
+        if let Some(prev) = previous {
+            if prev.manifest.venue != m.venue {
                 bail!(
                     "{}: venue mismatch across session chunks",
                     chunk.path.display()
                 );
             }
-        } else {
-            expected_venue = Some(venue);
-        }
-        if let Some(ref rec) = expected_recording {
-            if rec != &m.recording_id {
+            if prev.manifest.recording_id != m.recording_id {
                 bail!(
                     "{}: recording_id mismatch across session chunks",
                     chunk.path.display()
                 );
             }
-        } else {
-            expected_recording = Some(m.recording_id.clone());
         }
 
         if chunk.index <= prev_index {
@@ -694,7 +697,8 @@ pub fn stream_session(
                     );
                 }
             } else {
-                if m.previous_chunk_sha256 != prev_hash {
+                let prev_hash = previous.map(|c| &c.manifest.sha256);
+                if m.previous_chunk_sha256.as_ref() != prev_hash {
                     bail!(
                         "{}: previous_chunk_sha256 mismatch (expected {:?}, got {:?})",
                         chunk.path.display(),
@@ -781,11 +785,6 @@ pub fn stream_session(
             );
         }
 
-        verified_hashes.push(m.sha256.clone());
-        prev_index = chunk.index;
-        prev_hash = Some(m.sha256.clone());
-        prev_last_seq = Some(m.last_frame_seq);
+        Ok(m.sha256.clone())
     }
-
-    Ok(verified_hashes)
 }

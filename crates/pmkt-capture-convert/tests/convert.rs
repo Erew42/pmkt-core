@@ -328,6 +328,9 @@ fn make_frame(venue: &str, rec_id: &str, seq: i64, frame_type: &str, payload: &s
 fn verified_session_checks_hash_chain_gap_sort_key_keep_hashes_and_cleanup() {
     let sess = TempDir::new().unwrap();
     let rec = "rec-test-1";
+    let local_frame = |seq, kind| {
+        make_frame("polymarket", rec, seq, kind, "").replace("\"received\"", "\"local\"")
+    };
 
     let book_payload = serde_json::json!({
         "event_type": "book",
@@ -402,19 +405,27 @@ fn verified_session_checks_hash_chain_gap_sort_key_keep_hashes_and_cleanup() {
         2,
         "polymarket",
         rec,
-        &[make_frame("polymarket", rec, 3, "text", &trade_payload)],
+        &[
+            make_frame("polymarket", rec, 3, "text", &trade_payload),
+            local_frame(4, "heartbeat"),
+            local_frame(5, "connected"),
+        ],
         3,
         Some(&sha1),
         true,
     );
 
     // Chunk 4 (zstd): intentional gap (chunk 3 missing, sequence jumped to 10)
-    let _sha4 = write_chunk(
+    let sha4 = write_chunk(
         sess.path(),
         4,
         "polymarket",
         rec,
-        &[make_frame("polymarket", rec, 10, "app_pong", "PONG")],
+        &[
+            make_frame("polymarket", rec, 10, "app_pong", "PONG"),
+            local_frame(11, "heartbeat"),
+            make_frame("polymarket", rec, 12, "heartbeat", ""),
+        ],
         10,
         Some("0000000000000000000000000000000000000000000000000000000000000000"),
         true,
@@ -432,16 +443,16 @@ fn verified_session_checks_hash_chain_gap_sort_key_keep_hashes_and_cleanup() {
     assert!(summary.verified);
     assert_eq!(summary.chunks_processed, 3);
     assert_eq!(summary.incomplete_files, vec!["chunk_000005.jsonl.gz.part"]);
-    assert_eq!(summary.stats.frames_read, 4);
+    assert_eq!(summary.stats.frames_read, 8);
+    assert_eq!(summary.stats.local_heartbeats_skipped, 2);
     assert_eq!(summary.stats.book_snapshots, 1); // malformed tick_size kept the snapshot intact!
     assert_eq!(summary.stats.book_updates, 1); // malformed best_bid kept the depth update intact!
     assert_eq!(summary.stats.trades, 2);
     assert_eq!(summary.stats.precision_fallbacks, 1);
     assert_eq!(summary.stats.chunk_gaps, 1);
     assert_eq!(summary.stats.unknown_field_rows, 2); // version: 7 + outer_new_field (hash not counted as drift!)
-    assert_eq!(summary.stats.events_other, 4);
-    assert_eq!(summary.chunk_sha256s[0], sha1);
-    assert_eq!(summary.chunk_sha256s[1], sha2);
+    assert_eq!(summary.stats.events_other, 6);
+    assert_eq!(summary.chunk_sha256s, [sha1, sha2.clone(), sha4]);
 
     // Verify chunk_gap row sorts strictly before frame 10 and has NULL receive clock.
     let other_batches = read_batches(&out.path().join("events_other.parquet"));
@@ -466,12 +477,35 @@ fn verified_session_checks_hash_chain_gap_sort_key_keep_hashes_and_cleanup() {
         .column_by_name("recv_utc_ns")
         .unwrap()
         .as_primitive::<Int64Type>();
-    let gap_row = (0..ob.num_rows())
-        .find(|&r| kinds.value(r) == "chunk_gap")
-        .expect("chunk_gap row");
-    assert_eq!(seqs.value(gap_row), 9); // strictly before post-gap seq 10
+    assert_eq!(seqs.values().as_ref(), &[2, 2, 5, 9, 10, 12]);
+    let gap_row = 3;
+    assert_eq!(kinds.value(2), "connected");
+    assert_eq!(kinds.value(gap_row), "chunk_gap");
+    assert_eq!(kinds.value(4), "app_pong");
+    assert_eq!(kinds.value(5), "heartbeat"); // Received, not local.
     assert_eq!(batch_idx.value(gap_row), -1);
     assert!(recv_utc.is_null(gap_row));
+
+    // Fill the gap with a misnumbered heartbeat. Its sequence error must precede
+    // the now-invalid predecessor hash on chunk 4.
+    write_chunk(
+        sess.path(),
+        3,
+        "polymarket",
+        rec,
+        &[local_frame(7, "heartbeat")],
+        6,
+        Some(&sha2),
+        true,
+    );
+    let failed = out.path().join("failed");
+    let err = convert_session(sess.path(), &failed, &opts).unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("expected local_frame_seq 6, got 7"),
+        "{err}"
+    );
+    assert!(!failed.exists());
 
     // Tamper with chunk 2 after flushing chunk 1 (row_group_rows = 1) and verify
     // zero .parquet or .parquet.tmp files are left behind on failure!

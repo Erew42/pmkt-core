@@ -15,6 +15,8 @@ This crate is intentionally excluded from the root Python/maturin Cargo workspac
 
 The tables hold what the venue sent. They do not say whether a book was still valid at a given moment.
 
+The converter checks and counts the recorder's local heartbeats (`frame_type = "heartbeat"`, `direction = "local"`) but omits them from `events_other`. They count toward both `stats.frames_read` and `stats.local_heartbeats_skipped` in `conversion_summary.json`. Missing `local_frame_seq` numbers in the tables alone do not indicate lost frames.
+
 - **Kalshi `no` side:** `side` / `side2_levels` keep the price as received. pmkt recorders subscribe with `use_yes_price=true`, so `no` levels are already **YES-price asks**: best ask = `min(side2 price)`, not `1 - max(side2 price)`. The mode is in the `connected` or `subscription` payloads of `events_other` when the recorder wrote them.
 - **Rebuilding a book:** process rows of one `shard_id` in `(local_frame_seq, batch_index, item_idx)` order. Start from a snapshot and drop the book when `conn_epoch` changes. Also drop it at a `chunk_gap`, `queue_gap`, `disk_pause_gap` or `seq_gap` row in `events_other`, until the next snapshot. A book ends at `disconnected` or at its `market_resolved` row. `pmkt.streaming.RawCaptureReplay` applies the exact rules on the raw session.
 - **Polymarket `best_bid` / `best_ask`:** quotes the venue attached to the change. Within a burst they can be a few rows ahead of the rebuilt depth.

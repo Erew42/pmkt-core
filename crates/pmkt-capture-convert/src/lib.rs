@@ -5,11 +5,12 @@ pub mod decode;
 pub mod reader;
 pub mod writer;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread;
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
@@ -18,7 +19,6 @@ use serde::Serialize;
 use crate::decode::{DecodeConfig, DecodeStats, DecodedRow, chunk_gap_row, decode_frame};
 use crate::reader::{
     StreamItem, Venue, list_session_chunks, managed_final_valid_on_disk, stream_raw_file,
-    stream_session,
 };
 use crate::writer::{CONVERTER_VERSION, TableWriterSet, WriterConfig};
 
@@ -197,28 +197,52 @@ pub fn convert_session(
     let decode_cfg = DecodeConfig {
         keep_hashes: opts.keep_hashes,
     };
-    let mut stats = DecodeStats::default();
-    let mut scratch: Vec<DecodedRow> = Vec::with_capacity(64);
-    let mut saw_managed = false;
-
-    let chunk_sha256s = stream_session(&inventory, opts.verify, |item| {
-        match item {
-            StreamItem::Frame(frame) => {
-                if frame.is_managed {
-                    saw_managed = true;
+    let decode_chunk = |i| -> Result<_> {
+        let mut rows = Vec::new();
+        let mut stats = DecodeStats::default();
+        let mut managed = false;
+        let sha = inventory.stream_chunk(i, opts.verify, |item| {
+            match item {
+                StreamItem::Frame(frame) => {
+                    managed |= frame.is_managed;
+                    decode_frame(&frame, decode_cfg, &mut stats, &mut rows);
                 }
-                decode_frame(&frame, decode_cfg, &mut stats, &mut scratch);
-                for row in scratch.drain(..) {
-                    writers.push(row)?;
+                StreamItem::Gap(gap) => {
+                    stats.chunk_gaps += 1;
+                    stats.events_other += 1;
+                    rows.push(chunk_gap_row(venue, &recording_id, &gap));
                 }
             }
-            StreamItem::Gap(gap) => {
-                stats.chunk_gaps += 1;
-                stats.events_other += 1;
-                writers.push(chunk_gap_row(venue, &recording_id, &gap))?;
+            Ok(())
+        })?;
+        Ok((sha, rows, stats, managed))
+    };
+
+    // Bound the decoded chunks in memory and join in order so errors follow receipt order too.
+    let workers = thread::available_parallelism().map_or(1, |n| n.get().min(4));
+    let mut chunk_sha256s = Vec::with_capacity(inventory.chunks.len());
+    let mut stats = DecodeStats::default();
+    let mut saw_managed = false;
+    thread::scope(|scope| -> Result<()> {
+        let mut chunks = 0..inventory.chunks.len();
+        let mut running = VecDeque::new();
+        loop {
+            while running.len() < workers
+                && let Some(i) = chunks.next()
+            {
+                running.push_back(scope.spawn(move || decode_chunk(i)));
+            }
+            let Some(next) = running.pop_front() else {
+                return Ok(());
+            };
+            let (sha, rows, chunk_stats, managed) = next.join().expect("chunk decoder panicked")?;
+            chunk_sha256s.push(sha);
+            stats.merge(chunk_stats);
+            saw_managed |= managed;
+            for row in rows {
+                writers.push(row)?;
             }
         }
-        Ok(())
     })?;
 
     let mut incomplete_files: Vec<String> = inventory
