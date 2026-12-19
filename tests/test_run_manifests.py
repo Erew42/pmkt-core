@@ -96,6 +96,28 @@ def _sha256(path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def _write_topbook_manifest(path: Path, **overrides) -> Path:
+    fields = {
+        "run_id": "run-1",
+        "run_dir": path.parent,
+        "started_at_utc": "2026-05-26T00:00:00Z",
+        "ended_at_utc": "2026-05-26T00:01:00Z",
+        "status": "success",
+        "command": "pmkt collect-books",
+        "dataset_paths": {"topbook": "topbook.parquet"},
+        "schema_versions": {"topbook": "topbook.v1"},
+        "row_counts": {"topbook": 1},
+    }
+    fields.update(overrides)
+    return write_manifest(path, build_run_manifest(**fields))
+
+
+def _validate_topbook(tmp_path: Path, **overrides):
+    _write_topbook(tmp_path / "topbook.parquet")
+    manifest = _write_topbook_manifest(tmp_path / "manifest.json", **overrides)
+    return validate_run_manifest(manifest)
+
+
 @pytest.mark.parametrize("exact_artifact_validation", ["full", "structure"])
 def test_validate_run_manifest_accepts_canonical_dataset_manifest(
     tmp_path, exact_artifact_validation
@@ -103,20 +125,10 @@ def test_validate_run_manifest_accepts_canonical_dataset_manifest(
     run_dir = tmp_path / "run"
     dataset_path = run_dir / "topbook_v1.parquet"
     _write_topbook(dataset_path)
-    manifest_path = write_manifest(
+    manifest_path = _write_topbook_manifest(
         run_dir / "manifest.json",
-        build_run_manifest(
-            run_id="run-1",
-            run_dir=run_dir,
-            started_at_utc="2026-05-26T00:00:00Z",
-            ended_at_utc="2026-05-26T00:01:00Z",
-            status="success",
-            command="pmkt collect-books",
-            dataset_paths={"topbook_v1_parquet": "topbook_v1.parquet"},
-            schema_versions={"topbook": "topbook.v1"},
-            row_counts={"topbook": 1},
-            extra={"dataset_hashes": {"topbook": _sha256(dataset_path)}},
-        ),
+        dataset_paths={"topbook_v1_parquet": "topbook_v1.parquet"},
+        extra={"dataset_hashes": {"topbook": _sha256(dataset_path)}},
     )
 
     report = validate_run_manifest(
@@ -151,19 +163,9 @@ def test_validate_run_manifest_accepts_parquet_directory_dataset(tmp_path) -> No
     dataset_path = run_dir / "topbook_v1.parquet"
     dataset_path.mkdir(parents=True)
     _write_topbook(dataset_path / "part-000000.parquet")
-    manifest_path = write_manifest(
+    manifest_path = _write_topbook_manifest(
         run_dir / "manifest.json",
-        build_run_manifest(
-            run_id="run-1",
-            run_dir=run_dir,
-            started_at_utc="2026-05-26T00:00:00Z",
-            ended_at_utc="2026-05-26T00:01:00Z",
-            status="success",
-            command="pmkt collect-books",
-            dataset_paths={"topbook_v1_parquet": "topbook_v1.parquet"},
-            schema_versions={"topbook": "topbook.v1"},
-            row_counts={"topbook": 1},
-        ),
+        dataset_paths={"topbook_v1_parquet": "topbook_v1.parquet"},
     )
 
     report = validate_run_manifest(manifest_path)
@@ -200,24 +202,7 @@ def test_legacy_path_hook_preserves_integrity(tmp_path, corruption) -> None:
 
 
 def test_validate_run_manifest_requires_schema_for_dataset_paths(tmp_path) -> None:
-    dataset_path = tmp_path / "topbook.parquet"
-    _write_topbook(dataset_path)
-    manifest_path = write_manifest(
-        tmp_path / "manifest.json",
-        build_run_manifest(
-            run_id="run-1",
-            run_dir=tmp_path,
-            started_at_utc="2026-05-26T00:00:00Z",
-            ended_at_utc="2026-05-26T00:01:00Z",
-            status="success",
-            command="pmkt collect-books",
-            dataset_paths={"topbook": "topbook.parquet"},
-            schema_versions={},
-            row_counts={"topbook": 1},
-        ),
-    )
-
-    report = validate_run_manifest(manifest_path)
+    report = _validate_topbook(tmp_path, schema_versions={})
 
     assert not report.ok
     assert any(
@@ -227,24 +212,7 @@ def test_validate_run_manifest_requires_schema_for_dataset_paths(tmp_path) -> No
 
 
 def test_validate_run_manifest_requires_row_count_for_dataset_paths(tmp_path) -> None:
-    dataset_path = tmp_path / "topbook.parquet"
-    _write_topbook(dataset_path)
-    manifest_path = write_manifest(
-        tmp_path / "manifest.json",
-        build_run_manifest(
-            run_id="run-1",
-            run_dir=tmp_path,
-            started_at_utc="2026-05-26T00:00:00Z",
-            ended_at_utc="2026-05-26T00:01:00Z",
-            status="success",
-            command="pmkt collect-books",
-            dataset_paths={"topbook": "topbook.parquet"},
-            schema_versions={"topbook": "topbook.v1"},
-            row_counts={},
-        ),
-    )
-
-    report = validate_run_manifest(manifest_path)
+    report = _validate_topbook(tmp_path, row_counts={})
 
     assert not report.ok
     assert any(
@@ -253,56 +221,12 @@ def test_validate_run_manifest_requires_row_count_for_dataset_paths(tmp_path) ->
     )
 
 
-def test_validate_run_manifest_rejects_unparseable_row_count(tmp_path) -> None:
-    dataset_path = tmp_path / "topbook.parquet"
-    _write_topbook(dataset_path)
-    manifest_path = write_manifest(
-        tmp_path / "manifest.json",
-        build_run_manifest(
-            run_id="run-1",
-            run_dir=tmp_path,
-            started_at_utc="2026-05-26T00:00:00Z",
-            ended_at_utc="2026-05-26T00:01:00Z",
-            status="success",
-            command="pmkt collect-books",
-            dataset_paths={"topbook": "topbook.parquet"},
-            schema_versions={"topbook": "topbook.v1"},
-            row_counts={"topbook": "one"},
-        ),
-    )
-
-    report = validate_run_manifest(manifest_path)
-
-    assert not report.ok
-    assert any(
-        "row count is not a valid nonnegative integer" in error
-        for error in report.all_errors
-    )
-
-
-@pytest.mark.parametrize("row_count", [True, 1.5, -1, "1.0", "1e0"])
+@pytest.mark.parametrize("row_count", ["one", True, 1.5, -1, "1.0", "1e0"])
 def test_validate_run_manifest_rejects_noncanonical_or_negative_row_counts(
     tmp_path,
     row_count,
 ) -> None:
-    dataset_path = tmp_path / "topbook.parquet"
-    _write_topbook(dataset_path)
-    manifest_path = write_manifest(
-        tmp_path / "manifest.json",
-        build_run_manifest(
-            run_id="run-1",
-            run_dir=tmp_path,
-            started_at_utc="2026-05-26T00:00:00Z",
-            ended_at_utc="2026-05-26T00:01:00Z",
-            status="success",
-            command="pmkt collect-books",
-            dataset_paths={"topbook": "topbook.parquet"},
-            schema_versions={"topbook": "topbook.v1"},
-            row_counts={"topbook": row_count},
-        ),
-    )
-
-    report = validate_run_manifest(manifest_path)
+    report = _validate_topbook(tmp_path, row_counts={"topbook": row_count})
 
     assert not report.ok
     assert any(
@@ -316,24 +240,7 @@ def test_validate_run_manifest_accepts_exact_one_row_count_forms(
     tmp_path,
     row_count,
 ) -> None:
-    dataset_path = tmp_path / "topbook.parquet"
-    _write_topbook(dataset_path)
-    manifest_path = write_manifest(
-        tmp_path / "manifest.json",
-        build_run_manifest(
-            run_id="run-1",
-            run_dir=tmp_path,
-            started_at_utc="2026-05-26T00:00:00Z",
-            ended_at_utc="2026-05-26T00:01:00Z",
-            status="success",
-            command="pmkt collect-books",
-            dataset_paths={"topbook": "topbook.parquet"},
-            schema_versions={"topbook": "topbook.v1"},
-            row_counts={"topbook": row_count},
-        ),
-    )
-
-    report = validate_run_manifest(manifest_path)
+    report = _validate_topbook(tmp_path, row_counts={"topbook": row_count})
 
     assert report.ok, report.all_errors
     assert report.datasets[0].expected_row_count == 1
@@ -342,26 +249,18 @@ def test_validate_run_manifest_accepts_exact_one_row_count_forms(
 def test_validate_run_manifest_accepts_inline_dataset_metadata(tmp_path) -> None:
     dataset_path = tmp_path / "topbook.parquet"
     _write_topbook(dataset_path)
-    manifest_path = write_manifest(
+    manifest_path = _write_topbook_manifest(
         tmp_path / "manifest.json",
-        build_run_manifest(
-            run_id="run-1",
-            run_dir=tmp_path,
-            started_at_utc="2026-05-26T00:00:00Z",
-            ended_at_utc="2026-05-26T00:01:00Z",
-            status="success",
-            command="pmkt collect-books",
-            dataset_paths={
-                "topbook": {
-                    "path": "topbook.parquet",
-                    "schema_version": "topbook.v1",
-                    "row_count": "1",
-                    "sha256": _sha256(dataset_path),
-                },
+        dataset_paths={
+            "topbook": {
+                "path": "topbook.parquet",
+                "schema_version": "topbook.v1",
+                "row_count": "1",
+                "sha256": _sha256(dataset_path),
             },
-            schema_versions={},
-            row_counts={},
-        ),
+        },
+        schema_versions={},
+        row_counts={},
     )
 
     report = validate_run_manifest(manifest_path)
@@ -373,24 +272,9 @@ def test_validate_run_manifest_accepts_inline_dataset_metadata(tmp_path) -> None
 
 
 def test_validate_run_manifest_inline_path_can_use_top_level_metadata(tmp_path) -> None:
-    dataset_path = tmp_path / "topbook.parquet"
-    _write_topbook(dataset_path)
-    manifest_path = write_manifest(
-        tmp_path / "manifest.json",
-        build_run_manifest(
-            run_id="run-1",
-            run_dir=tmp_path,
-            started_at_utc="2026-05-26T00:00:00Z",
-            ended_at_utc="2026-05-26T00:01:00Z",
-            status="success",
-            command="pmkt collect-books",
-            dataset_paths={"topbook": {"path": "topbook.parquet"}},
-            schema_versions={"topbook": "topbook.v1"},
-            row_counts={"topbook": 1},
-        ),
+    report = _validate_topbook(
+        tmp_path, dataset_paths={"topbook": {"path": "topbook.parquet"}}
     )
-
-    report = validate_run_manifest(manifest_path)
 
     assert report.ok, report.all_errors
     assert report.datasets[0].schema_version == "topbook.v1"
@@ -398,19 +282,8 @@ def test_validate_run_manifest_inline_path_can_use_top_level_metadata(tmp_path) 
 
 
 def test_validate_run_manifest_reports_missing_dataset(tmp_path) -> None:
-    manifest_path = write_manifest(
-        tmp_path / "manifest.json",
-        build_run_manifest(
-            run_id="run-1",
-            run_dir=tmp_path,
-            started_at_utc="2026-05-26T00:00:00Z",
-            ended_at_utc="2026-05-26T00:01:00Z",
-            status="success",
-            command="pmkt collect-books",
-            dataset_paths={"topbook": "missing.parquet"},
-            schema_versions={"topbook": "topbook.v1"},
-            row_counts={"topbook": 1},
-        ),
+    manifest_path = _write_topbook_manifest(
+        tmp_path / "manifest.json", dataset_paths={"topbook": "missing.parquet"}
     )
 
     report = validate_run_manifest(manifest_path)
@@ -420,24 +293,9 @@ def test_validate_run_manifest_reports_missing_dataset(tmp_path) -> None:
 
 
 def test_validate_run_manifest_reports_wrong_row_count_and_schema(tmp_path) -> None:
-    dataset_path = tmp_path / "topbook.parquet"
-    _write_topbook(dataset_path)
-    manifest_path = write_manifest(
-        tmp_path / "manifest.json",
-        build_run_manifest(
-            run_id="run-1",
-            run_dir=tmp_path,
-            started_at_utc="2026-05-26T00:00:00Z",
-            ended_at_utc="2026-05-26T00:01:00Z",
-            status="success",
-            command="pmkt collect-books",
-            dataset_paths={"topbook": "topbook.parquet"},
-            schema_versions={"topbook": "depth.v1"},
-            row_counts={"topbook": 2},
-        ),
+    report = _validate_topbook(
+        tmp_path, schema_versions={"topbook": "depth.v1"}, row_counts={"topbook": 2}
     )
-
-    report = validate_run_manifest(manifest_path)
 
     assert not report.ok
     assert any("row count mismatch: expected 2, got 1" in error for error in report.all_errors)
@@ -445,25 +303,9 @@ def test_validate_run_manifest_reports_wrong_row_count_and_schema(tmp_path) -> N
 
 
 def test_validate_run_manifest_reports_stale_hash(tmp_path) -> None:
-    dataset_path = tmp_path / "topbook.parquet"
-    _write_topbook(dataset_path)
-    manifest_path = write_manifest(
-        tmp_path / "manifest.json",
-        build_run_manifest(
-            run_id="run-1",
-            run_dir=tmp_path,
-            started_at_utc="2026-05-26T00:00:00Z",
-            ended_at_utc="2026-05-26T00:01:00Z",
-            status="success",
-            command="pmkt collect-books",
-            dataset_paths={"topbook": "topbook.parquet"},
-            schema_versions={"topbook": "topbook.v1"},
-            row_counts={"topbook": 1},
-            extra={"dataset_hashes": {"topbook": "0" * 64}},
-        ),
+    report = _validate_topbook(
+        tmp_path, extra={"dataset_hashes": {"topbook": "0" * 64}}
     )
-
-    report = validate_run_manifest(manifest_path)
 
     assert not report.ok
     assert any("sha256 mismatch" in error for error in report.all_errors)
@@ -553,33 +395,11 @@ def test_validate_run_manifest_accepts_collection_manifest_with_schema_metadata(
 def test_dataset_validate_manifest_cli_reports_ok_and_failures(tmp_path) -> None:
     dataset_path = tmp_path / "topbook.parquet"
     _write_topbook(dataset_path)
-    valid_manifest_path = write_manifest(
-        tmp_path / "valid_manifest.json",
-        build_run_manifest(
-            run_id="run-1",
-            run_dir=tmp_path,
-            started_at_utc="2026-05-26T00:00:00Z",
-            ended_at_utc="2026-05-26T00:01:00Z",
-            status="success",
-            command="pmkt collect-books",
-            dataset_paths={"topbook": "topbook.parquet"},
-            schema_versions={"topbook": "topbook.v1"},
-            row_counts={"topbook": 1},
-        ),
-    )
-    invalid_manifest_path = write_manifest(
+    valid_manifest_path = _write_topbook_manifest(tmp_path / "valid_manifest.json")
+    invalid_manifest_path = _write_topbook_manifest(
         tmp_path / "invalid_manifest.json",
-        build_run_manifest(
-            run_id="run-2",
-            run_dir=tmp_path,
-            started_at_utc="2026-05-26T00:00:00Z",
-            ended_at_utc="2026-05-26T00:01:00Z",
-            status="success",
-            command="pmkt collect-books",
-            dataset_paths={"topbook": "missing.parquet"},
-            schema_versions={"topbook": "topbook.v1"},
-            row_counts={"topbook": 1},
-        ),
+        run_id="run-2",
+        dataset_paths={"topbook": "missing.parquet"},
     )
 
     runner = CliRunner()
