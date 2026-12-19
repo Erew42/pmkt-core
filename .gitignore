@@ -76,3 +76,4 @@ node_modules/
 /test_io.py
 /visualize_spreads.py
 /target/
+/crates/pmkt-capture-convert/target/

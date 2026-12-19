@@ -82,7 +82,7 @@ def test_wheel_retry_excludes_retired_module(tmp_path: Path, monkeypatch) -> Non
     package.mkdir(parents=True)
     for name in ("build_support.py", "pyproject.toml", "Cargo.toml", "Cargo.lock", "README.md"):
         shutil.copyfile(ROOT / name, checkout / name)
-    shutil.copytree(ROOT / "crates", checkout / "crates")
+    shutil.copytree(ROOT / "crates", checkout / "crates", ignore=shutil.ignore_patterns("target"))
     shutil.copytree(ROOT / "tests/fixtures/raw_capture", checkout / "tests/fixtures/raw_capture")
     (package / "__init__.py").touch()
     retired = package / "retired.py"
