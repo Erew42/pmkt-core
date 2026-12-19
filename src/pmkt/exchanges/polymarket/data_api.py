@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 import re
-from typing import Any, Generic, Mapping, Sequence, TypeVar
+from typing import Any, Callable, Generic, Literal, Mapping, Sequence, TypeVar
 from uuid import uuid4
 
 import httpx
@@ -18,7 +19,17 @@ from pmkt.config import PmktConfig
 from pmkt import __version__
 from pmkt.errors import InvalidDataError
 from pmkt.exchanges._requests import VenueRequests
-from pmkt.records import RequestObservation, ResultProvenance
+from pmkt.exchanges.polymarket._workflow import (
+    POLYMARKET_PRICE_HISTORY_DATASET,
+    normalize_price_history,
+)
+from pmkt.records import (
+    HistoryQueryWindow,
+    PolymarketInstrumentRef,
+    PriceHistoryResult,
+    RequestObservation,
+    ResultProvenance,
+)
 
 
 MAX_OPEN_INTEREST_MARKETS = 20
@@ -29,6 +40,8 @@ DEFAULT_DATA_API_PERIOD_SECONDS = 1
 # existing reads in a default cleanup. This is a local service preset, not an SLA.
 DATA_API_TIMEOUT_PRESET_S = 30.0
 MAX_V2_PAGE_SIZE = 1000
+_PRICE_HISTORY_PATH = "/v2/prices-history"
+_MAX_PRICE_HISTORY_SPAN_S = 15 * 86_400
 _USER_PNL_INTERVALS = ("max", "all", "1m", "1w", "1d", "12h", "6h")
 _USER_PNL_FIDELITIES = ("1d", "18h", "12h", "3h", "1h")
 _LEADERBOARD_PERIODS = ("day", "week", "month", "all")
@@ -668,6 +681,44 @@ def _standing_rank(row: Mapping[str, Any], key: str) -> int | None:
     return _count(row, key) or None
 
 
+def _page_envelope(
+    payload: Any, path: str
+) -> tuple[tuple[dict[str, Any], ...], str | None]:
+    """Return the rows and next cursor of one validated v2 page."""
+    if not isinstance(payload, dict):
+        raise InvalidDataError(f"{path} response must be an object")
+    rows = payload.get("data")
+    pagination = payload.get("pagination")
+    if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+        raise InvalidDataError(f"{path} data must be a list of objects")
+    if not isinstance(pagination, dict):
+        raise InvalidDataError(f"{path} pagination must be an object")
+    has_more = pagination.get("has_more")
+    next_cursor = pagination.get("next_cursor")
+    if not isinstance(has_more, bool):
+        raise InvalidDataError(f"{path} pagination.has_more must be boolean")
+    if has_more:
+        if not isinstance(next_cursor, str) or not next_cursor:
+            raise InvalidDataError(f"{path} has_more requires next_cursor")
+    elif next_cursor is not None:
+        raise InvalidDataError(f"{path} terminal page has next_cursor")
+    return tuple(rows), next_cursor
+
+
+def _utc_history_bounds(start: datetime, end: datetime) -> tuple[datetime, datetime]:
+    normalized: list[datetime] = []
+    for name, value in (("start", start), ("end", end)):
+        if not isinstance(value, datetime):
+            raise TypeError(f"{name} must be a datetime")
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError(f"{name} must be timezone-aware")
+        normalized.append(value.astimezone(timezone.utc))
+    start_utc, end_utc = normalized
+    if start_utc >= end_utc:
+        raise ValueError("start must precede end after UTC normalization")
+    return start_utc, end_utc
+
+
 class AsyncPolymarketDataClient:
     """Public Polymarket Data API client for activity endpoints."""
 
@@ -737,7 +788,8 @@ class AsyncPolymarketDataClient:
         return rows
 
     async def _v2_request(
-        self, path: str, params: dict[str, Any], *, expiry: OperationExpiry | None
+        self, path: str, params: dict[str, Any], *, expiry: OperationExpiry | None,
+        parse_float: Callable[[str], Any] = Decimal,
     ) -> tuple[Any, RequestObservation]:
         try:
             payload, observation = await self._requests.request_json_observed(
@@ -745,7 +797,7 @@ class AsyncPolymarketDataClient:
                 request_id=f"data-api-{uuid4().hex}",
                 endpoint_template=path,
                 effective_parameters={key: value for key, value in params.items() if value is not None},
-                parse_float=Decimal,
+                parse_float=parse_float,
             )
         except (json.JSONDecodeError, UnicodeDecodeError) as exc:
             raise InvalidDataError(f"{path} response must be valid JSON") from exc
@@ -769,24 +821,78 @@ class AsyncPolymarketDataClient:
         self, path: str, params: dict[str, Any], *, expiry: OperationExpiry | None
     ) -> _DataPage[dict[str, Any]]:
         payload, observation = await self._v2_request(path, params, expiry=expiry)
-        if not isinstance(payload, dict):
-            raise InvalidDataError(f"{path} response must be an object")
-        rows = payload.get("data")
-        pagination = payload.get("pagination")
-        if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
-            raise InvalidDataError(f"{path} data must be a list of objects")
-        if not isinstance(pagination, dict):
-            raise InvalidDataError(f"{path} pagination must be an object")
-        has_more = pagination.get("has_more")
-        next_cursor = pagination.get("next_cursor")
-        if not isinstance(has_more, bool):
-            raise InvalidDataError(f"{path} pagination.has_more must be boolean")
-        if has_more:
-            if not isinstance(next_cursor, str) or not next_cursor:
-                raise InvalidDataError(f"{path} has_more requires next_cursor")
-        elif next_cursor is not None:
-            raise InvalidDataError(f"{path} terminal page has next_cursor")
-        return _DataPage(tuple(rows), next_cursor, observation)
+        rows, next_cursor = _page_envelope(payload, path)
+        return _DataPage(rows, next_cursor, observation)
+
+    async def get_price_history(
+        self,
+        instrument: PolymarketInstrumentRef,
+        *,
+        start: datetime,
+        end: datetime,
+        sampling_minutes: int,
+        max_points: int = 100_000,
+        deadline_s: float = 60.0,
+        invalid_rows: Literal["raise", "report"] = "raise",
+    ) -> PriceHistoryResult:
+        """Read one token's bucketed prices with ``start <= timestamp < end``.
+
+        Timestamps label bucket starts. The venue closes a series with a
+        zero-width row: the latest raw tick or, once the market has settled, the
+        payout, even when the window ended before settlement. Those rows are
+        counted in ``coverage.synthetic_rows`` and never returned as prices.
+        Buckets finer than the venue still stores come back empty, not coarser.
+        """
+        if not isinstance(instrument, PolymarketInstrumentRef):
+            raise TypeError("instrument must be a PolymarketInstrumentRef")
+        start_utc, end_utc = _utc_history_bounds(start, end)
+        _positive_int(sampling_minutes, name="sampling_minutes", maximum=1440)
+        _positive_int(max_points, name="max_points")
+        if invalid_rows not in ("raise", "report"):
+            raise ValueError("invalid_rows must be 'raise' or 'report'")
+        expiry = OperationExpiry.bounded(deadline_s)
+        bucket = sampling_minutes * 60
+        # Windows meet on the bucket grid so that none of them splits a bucket.
+        span = _MAX_PRICE_HISTORY_SPAN_S // bucket * bucket
+        window_start = math.floor(start_utc.timestamp()) // bucket * bucket
+        query_end = math.ceil(end_utc.timestamp())
+        pages: list[tuple[HistoryQueryWindow, RequestObservation, dict[str, Any]]] = []
+        while window_start < query_end:
+            window_end = min(window_start + span, query_end)
+            window = HistoryQueryWindow(
+                start_utc=datetime.fromtimestamp(window_start, tz=timezone.utc),
+                end_utc=datetime.fromtimestamp(window_end, tz=timezone.utc),
+                dataset=POLYMARKET_PRICE_HISTORY_DATASET,
+                endpoint=_PRICE_HISTORY_PATH,
+            )
+            cursor: str | None = None
+            seen_cursors: set[str] = set()
+            while True:
+                payload, observation = await self._v2_request(
+                    _PRICE_HISTORY_PATH,
+                    {"token_id": instrument.token_id, "start": window_start,
+                     "end": window_end, "bucket_seconds": bucket, "cursor": cursor},
+                    expiry=expiry,
+                    parse_float=float,
+                )
+                _rows, cursor = _page_envelope(payload, _PRICE_HISTORY_PATH)
+                pages.append((window, observation, payload))
+                if cursor is None:
+                    break
+                if cursor in seen_cursors:
+                    raise InvalidDataError("Data API v2 repeated a prices-history cursor")
+                seen_cursors.add(cursor)
+            window_start = window_end
+        return normalize_price_history(
+            pages,
+            instrument=instrument,
+            requested_start_utc=start_utc,
+            requested_end_utc=end_utc,
+            sampling_minutes=sampling_minutes,
+            max_points=max_points,
+            invalid_rows=invalid_rows,
+            expiry=expiry,
+        )
 
     async def positions_page(
         self,

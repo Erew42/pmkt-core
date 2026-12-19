@@ -1,22 +1,32 @@
 # Venue Historical Data Capabilities
 
-Checked for CR-10.0 on 2026-06-17, the public sampled-price and Kalshi
-candle-history workflows on 2026-09-11, and archived market listing on
-2026-09-24.
+Checked for CR-10.0 on 2026-06-17, the Kalshi candle-history workflow on
+2026-09-11, archived market listing on 2026-09-24, and Polymarket price history
+on 2026-12-19.
 
 ## Polymarket
 
-- `/prices-history` is available for CLOB market price history and supports time-bounded price context. Source: <https://docs.polymarket.com/api-reference/markets/get-prices-history>
-- `/batch-prices-history` is available for batched CLOB market price history, with a documented maximum of 20 markets per request. Source: <https://docs.polymarket.com/api-reference/markets/get-batch-prices-history>
-- There is no documented historical topbook or historical depth endpoint. `/book` is a current order-book snapshot endpoint, so old `/prices-history` rows must not be treated as executable order-book evidence.
-- `AsyncClobClient.get_price_history(...)` is the supported single-token,
-  explicit-window adapter over `/prices-history`. It maps `sampling_minutes` to
-  fidelity and retains `price_basis="venue_defined"`; it does not imply a
-  regular grid, trades, quotes, sizes, volume, depth, or source completeness.
-- The upstream reference documents strict second-based bounds but no maximum
-  request span. The adapter therefore widens integer boundary markers only for
-  half-open local containment and performs one request; it makes no vendor
-  maximum-span claim.
+- Data API `GET /v2/prices-history` serves bucketed price history for one outcome
+  token. It replaced the CLOB routes `/prices-history` and
+  `/batch-prices-history`, which have answered `410 Gone` since December 2026.
+  There is no batch route. Source:
+  <https://docs.polymarket.com/api-reference/markets/get-a-tokens-price-history>
+- An explicit window spans at most 15 days. Retention falls with the bucket
+  width: 1-minute history covers at least 7 days, 5-minute 60 days, and
+  30-minute 90 days; 3-hour and 12-hour buckets are permanent. A finer bucket
+  over an expired range returns an empty page, not a coarser one.
+- A bucket is stamped with its start. On 2026-12-19 its price equalled the first
+  1-minute price inside it in all 24 hourly buckets compared. Polymarket does not
+  document whether the price comes from trades or quotes.
+- The last page closes with rows of width zero: the latest raw tick and, once the
+  market has settled, the payout. The payout also closes windows that ended
+  before settlement, so it must not be read as a price.
+- There is no documented historical topbook or historical depth endpoint. `/book` is a current order-book snapshot endpoint, so price-history rows must not be treated as executable order-book evidence.
+- `AsyncPolymarketDataClient.get_price_history(...)` is the supported
+  single-token adapter. It splits longer windows on the bucket grid, follows
+  cursors, and leaves out the closing rows. It retains
+  `price_basis="venue_defined"` and does not imply a regular grid, trades,
+  quotes, sizes, volume, depth, or source completeness.
 
 ## Kalshi
 

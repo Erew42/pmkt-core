@@ -114,14 +114,17 @@
         }
       }
     },
-    "/prices-history": {
+    "/v2/prices-history": {
       "get": {
         "params": {
-          "market": {"required": true},
-          "startTs": {"required": false},
-          "endTs": {"required": false},
+          "token_id": {"required": true},
+          "start": {"required": false},
+          "end": {"required": false},
           "interval": {"required": false},
-          "fidelity": {"required": false}
+          "as_of": {"required": false},
+          "bucket_seconds": {"required": false},
+          "limit": {"required": false},
+          "cursor": {"required": false}
         }
       }
     },

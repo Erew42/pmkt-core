@@ -42,7 +42,6 @@ class CheckResult:
     url: str
     status_code: int | None
     ok: bool
-    skipped: bool = False
     error: str | None = None
 
 
@@ -153,7 +152,6 @@ async def run_check(
     params: dict[str, Any],
     expected_type: type,
     required_keys: tuple[str, ...],
-    skip_on_status: set[int] | None = None,
 ) -> CheckResult:
     url = format_url(httpx.URL(client.base_url), path)
     try:
@@ -165,16 +163,6 @@ async def run_check(
     except httpx.RequestError as exc:
         return CheckResult(
             name=name, url=url, status_code=None, ok=False, error=str(exc)
-        )
-
-    if skip_on_status and response.status_code in skip_on_status:
-        return CheckResult(
-            name=name,
-            url=url,
-            status_code=response.status_code,
-            ok=True,
-            skipped=True,
-            error=summarize_body(response),
         )
 
     if response.status_code != 200:
@@ -243,7 +231,9 @@ async def check_open_interest(client: HttpClient, condition_id: str) -> CheckRes
 
 async def run() -> int:
     args = parse_args()
-    timestamp = format_timestamp(utc_now())
+    checked_at = utc_now()
+    timestamp = format_timestamp(checked_at)
+    now_s = int(checked_at.timestamp())
     headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
 
     async with (
@@ -352,13 +342,17 @@ async def run() -> int:
         )
         results.append(
             await run_check(
-                clob_client,
-                name="prices-history",
-                path="/prices-history",
-                params={"market": token_id, "interval": "1d"},
+                data_client,
+                name="v2-prices-history",
+                path="/v2/prices-history",
+                params={
+                    "token_id": token_id,
+                    "start": now_s - 86_400,
+                    "end": now_s,
+                    "bucket_seconds": 3600,
+                },
                 expected_type=dict,
-                required_keys=("history",),
-                skip_on_status={404},
+                required_keys=("data", "pagination"),
             )
         )
 
@@ -373,7 +367,6 @@ async def run() -> int:
                 "url": result.url,
                 "status_code": result.status_code,
                 "ok": result.ok,
-                "skipped": result.skipped,
                 "error": result.error,
             }
             for result in results
@@ -387,8 +380,6 @@ async def run() -> int:
         print(f"token_id: {token_id}")
         for result in results:
             status = "ok" if result.ok else "fail"
-            if result.skipped:
-                status = "skipped"
             detail = f" ({result.error})" if result.error else ""
             print(f"- {result.name} {status} [{result.status_code}]{detail}")
         if ok:

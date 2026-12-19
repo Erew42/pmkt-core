@@ -24,14 +24,6 @@ logger = logging.getLogger(__name__)
 
 
 class PolymarketClobProtocol(Protocol):
-    async def prices_history(
-        self,
-        token_id: str,
-        *,
-        interval: str,
-        fidelity: int | None = None,
-    ) -> Any: ...
-
     async def book(self, token_id: str) -> Any: ...
 
     async def books(self, token_ids: Sequence[str]) -> list[Any]: ...
@@ -84,84 +76,6 @@ def _with_request_metadata(book: Any, metadata: dict[str, Any]) -> Any:
     if isinstance(payload, dict):
         payload["_request_metadata"] = metadata
     return payload
-
-
-def _first_non_none_alias(item: dict[str, Any], aliases: Sequence[str]) -> Any:
-    """Select the first present, non-None alias without treating zero as missing."""
-    for alias in aliases:
-        if alias in item and item[alias] is not None:
-            return item[alias]
-    return None
-
-
-def _parse_history_item(item: Any) -> tuple[float, float, float | None] | None:
-    if isinstance(item, dict):
-        # Alias precedence is fixed: missing/None values fall through, while the
-        # first non-None value (including zero or malformed input) is authoritative.
-        ts = _first_non_none_alias(item, ("t", "timestamp", "time"))
-        price = _first_non_none_alias(item, ("p", "price", "value"))
-        size = _first_non_none_alias(item, ("s", "size", "amount", "volume"))
-    elif isinstance(item, (list, tuple)) and len(item) >= 2:
-        ts = item[0]
-        price = item[1]
-        size = item[2] if len(item) > 2 else None
-    else:
-        return None
-
-    ts_parsed = _parse_float(ts)
-    price_parsed = _parse_float(price)
-    size_parsed = _parse_float(size)
-    if ts_parsed is None or price_parsed is None:
-        return None
-    return ts_parsed, price_parsed, size_parsed
-
-
-def _extract_history(payload: Any) -> list[Any]:
-    if hasattr(payload, "model_dump"):
-        payload = payload.model_dump()
-    elif hasattr(payload, "dict"):
-        payload = payload.dict()
-
-    if not isinstance(payload, dict):
-        return []
-    history = payload.get("history", [])
-    if not isinstance(history, list):
-        return []
-    return history
-
-
-async def fetch_trade_history(
-    clob: PolymarketClobProtocol,
-    token_id: str,
-    *,
-    interval: str,
-    fidelity: int | None = None,
-) -> list[dict[str, Any]]:
-    payload = await clob.prices_history(token_id, interval=interval, fidelity=fidelity)
-    history = _extract_history(payload)
-    rows: list[dict[str, Any]] = []
-    for item in history:
-        parsed = _parse_history_item(item)
-        if parsed is None:
-            continue
-        ts_parsed, price_parsed, size_parsed = parsed
-        rows.append(
-            {
-                "timestamp": ts_parsed,
-                "price": price_parsed,
-                "size": size_parsed,
-            }
-        )
-    return rows
-
-
-def trade_history_dataframe(rows: Sequence[dict[str, Any]]):
-    import pandas as pd
-
-    df = pd.DataFrame(rows)
-    if not df.empty and "timestamp" in df.columns:
-        df = df.sort_values("timestamp")
-    return df
 
 
 def order_book_summary_dataframe(summary_csv: str | Path):

@@ -34,9 +34,8 @@ python scripts/update_openapi_examples.py
 Outputs: example payloads under `generated/openapi/examples/<endpoint>/` and
 `generated/openapi/examples/manifest.json`.
 
-If the auto-selected token has no `/prices-history` response, rerun with
-`--token-id <known_token_id>`; unlike `contract_check.py`, this script treats
-non-2xx example fetches as failures.
+This script treats non-2xx example fetches as failures. To use another token,
+rerun with `--token-id <known_token_id>`.
 
 ## 4) Validate the checked-in OpenAPI contract
 ```bash

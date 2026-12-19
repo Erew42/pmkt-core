@@ -128,17 +128,7 @@ class OrderBook(CamelCaseModel):
     asks: List[Order] = Field(default_factory=list)
 
 
-class PriceHistoryPoint(CamelCaseModel):
-    t: int
-    p: float
-
-
-class PriceHistory(CamelCaseModel):
-    history: List[PriceHistoryPoint] = Field(default_factory=list)
-
-
 # Update forward refs
 Event.model_rebuild()
 Market.model_rebuild()
 OrderBook.model_rebuild()
-PriceHistory.model_rebuild()
