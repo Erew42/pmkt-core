@@ -12,6 +12,7 @@ warnings = "deny"
 [workspace]
 
 [dependencies]
+pmkt-capture-pack = { path = "../pmkt-capture-pack" }
 anyhow = "1"
 arrow-array = { version = "55", default-features = false }
 arrow-schema = { version = "55", default-features = false }

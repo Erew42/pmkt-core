@@ -218,26 +218,14 @@ fn is_valid_sha256_hex(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-/// Match `chunk_<6+ digits>.jsonl.gz` or `chunk_<6+ digits>.jsonl.zst` with canonical zero-padding.
+/// Accept canonical publication names, including indices above 999999.
 pub fn parse_chunk_index(filename: &str) -> Option<u64> {
-    let rest = filename.strip_prefix("chunk_")?;
-    let digits = rest
-        .strip_suffix(".jsonl.gz")
-        .or_else(|| rest.strip_suffix(".jsonl.zst"))?;
-    if digits.len() < 6 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+    let (digits, suffix) = filename.strip_prefix("chunk_")?.split_once('.')?;
+    if !matches!(suffix, "jsonl.gz" | "jsonl.zst" | "pmktpack") {
         return None;
     }
     let idx: u64 = digits.parse().ok()?;
-    if idx < 1 {
-        return None;
-    }
-    let expected_gz = format!("chunk_{idx:06}.jsonl.gz");
-    let expected_zst = format!("chunk_{idx:06}.jsonl.zst");
-    if filename == expected_gz || filename == expected_zst {
-        Some(idx)
-    } else {
-        None
-    }
+    (idx > 0 && digits == format!("{idx:06}")).then_some(idx)
 }
 
 pub fn sha256_file(path: &Path) -> Result<(String, u64)> {
@@ -496,7 +484,11 @@ pub fn list_session_chunks(session_dir: &Path) -> Result<SessionInventory> {
 
 fn wrap_chunk_reader(file: File, path: &Path) -> Result<Box<dyn BufRead>> {
     let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
-    if name.ends_with(".zst") {
+    if name.ends_with(".pmktpack") {
+        let dec = pmkt_capture_pack::ChunkReader::new(BufReader::new(file))
+            .with_context(|| format!("init compact decoder for {}", path.display()))?;
+        Ok(Box::new(BufReader::new(dec)))
+    } else if name.ends_with(".zst") {
         let dec = zstd::stream::read::Decoder::new(file)
             .with_context(|| format!("init zstd decoder for {}", path.display()))?;
         Ok(Box::new(BufReader::with_capacity(256 * 1024, dec)))
@@ -572,7 +564,7 @@ fn parse_frame_line(line: &str, path: &Path) -> Result<RawFrame> {
     })
 }
 
-/// Stream a single standalone raw JSONL(.gz/.zst) file without requiring a manifest sidecar.
+/// Stream a single standalone compact or JSONL(.gz/.zst) file without requiring a manifest sidecar.
 pub fn stream_raw_file(
     path: &Path,
     mut on_frame: impl FnMut(RawFrame) -> Result<()>,

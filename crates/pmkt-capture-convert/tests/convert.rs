@@ -682,3 +682,84 @@ fn fallback_classification_arbitrary_precision_negative_trade_and_snapshot_rg_si
     assert_eq!(snap_meta.metadata().row_group(1).num_rows(), 10);
     assert_eq!(snap_meta.metadata().row_group(2).num_rows(), 5);
 }
+
+#[test]
+fn verified_compact_capture_preserves_shard_and_observation_time() {
+    use pmkt_capture_pack::{ChunkWriter, Frame, Managed};
+    let dir = TempDir::new().unwrap();
+    let name = "chunk_000001.pmktpack";
+    let path = dir.path().join(name);
+    let mut writer = ChunkWriter::new(File::create(&path).unwrap()).unwrap();
+    let frame = Frame {
+        venue: "polymarket",
+        recording_id: "rec",
+        connection_generation: 1,
+        local_frame_seq: 1,
+        received_utc: "2026-11-03T02:34:37.109000007+00:00",
+        received_monotonic_ns: 7,
+        frame_type: "text",
+        direction: "received",
+        payload_raw: r#"{"event_type":"book","asset_id":"111","market":"0xabc","timestamp":"1793673340000","bids":[],"asks":[]}"#,
+        managed: Some(Managed {
+            shard_id: Some("p07"),
+            recv_ts_ns: 1793673277109000007,
+        }),
+    };
+    writer.push(frame).unwrap();
+    writer.flush_block().unwrap();
+    writer
+        .push(Frame {
+            local_frame_seq: 2,
+            frame_type: "queue_gap",
+            direction: "local",
+            payload_raw: r#"{"dropped_frames":2}"#,
+            managed: Some(Managed {
+                shard_id: None,
+                recv_ts_ns: 1793673277109000007,
+            }),
+            ..frame
+        })
+        .unwrap();
+    writer.finish().unwrap();
+    let (sha, size) = sha256_file(&path).unwrap();
+    let manifest = serde_json::json!({
+        "schema":"polymarket.public_raw_chunk.v1","venue":"polymarket","recording_id":"rec",
+        "filename":name,"encoding":"pmktpack.v1","sha256":sha,"size_bytes":size,
+        "frame_count":2,"first_frame_seq":1,"last_frame_seq":2,"previous_chunk_sha256":null
+    });
+    fs::write(
+        dir.path().join(format!("{name}.manifest.json")),
+        manifest.to_string(),
+    )
+    .unwrap();
+    let out = TempDir::new().unwrap();
+    let summary = convert_session(dir.path(), out.path(), &ConvertOptions::default()).unwrap();
+    assert!(summary.verified);
+    assert_eq!(summary.stats.frames_read, 2);
+    assert_eq!(summary.stats.book_snapshots, 1);
+    assert_eq!(summary.stats.events_other, 1);
+    let batches = read_batches(&out.path().join("book_snapshots.parquet"));
+    let batch = &batches[0];
+    let shard = batch
+        .column_by_name("shard_id")
+        .unwrap()
+        .as_any()
+        .downcast_ref::<arrow_array::StringArray>()
+        .unwrap();
+    assert_eq!(shard.value(0), "p07");
+    let time = batch
+        .column_by_name("recv_utc_ns")
+        .unwrap()
+        .as_any()
+        .downcast_ref::<arrow_array::Int64Array>()
+        .unwrap();
+    assert_eq!(time.value(0), 1793673277109000007);
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap()
+        .write_all(b"!")
+        .unwrap();
+    let damaged = TempDir::new().unwrap();
+    assert!(convert_session(dir.path(), damaged.path(), &ConvertOptions::default()).is_err());
+}

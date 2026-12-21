@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-import gzip
 import hashlib
 import json
 from pathlib import Path
@@ -15,7 +14,7 @@ from typing import Any, Literal
 
 from pmkt.data.market_catalog.fs import sha256_file
 from pmkt.data.market_catalog.types import HISTORY_MANIFEST_SCHEMA
-from pmkt.streaming.raw_reader import inspect_session
+from pmkt.streaming.raw_reader import _envelopes, inspect_session, list_session_chunks
 
 Venue = Literal["kalshi", "polymarket"]
 
@@ -29,11 +28,8 @@ class Capture:
 
     def envelopes(self) -> Iterator[dict[str, Any]]:
         """Iterate source frames in recorder order, retaining the original wire text."""
-        chunks = sorted(
-            self.session.glob("chunk_*.jsonl.gz"), key=lambda p: int(p.name[6:-9])
-        )
-        for chunk in chunks:
-            with gzip.open(chunk, "rt", encoding="utf-8") as source:
+        for chunk in list_session_chunks(self.session).chunks:
+            with chunk.path.open("rb") as file, _envelopes(file, chunk.path) as source:
                 for line in source:
                     yield json.loads(line)
 
@@ -49,10 +45,11 @@ class Dataset:
 def _stage_sample(source: Path, session: Path) -> None:
     """Wrap an unsealed, contiguous sample in a temporary benchmark session."""
     session.mkdir()
-    target = session / "chunk_000001.jsonl.gz"
+    ext = "pmktpack" if source.suffix == ".pmktpack" else "jsonl.gz"
+    target = session / f"chunk_000001.{ext}"
     shutil.copyfile(source, target)
-    with gzip.open(target, "rt", encoding="utf-8") as handle:
-        first_line = handle.readline()
+    with target.open("rb") as file, _envelopes(file, target) as handle:
+        first_line = next(handle, None)
         if not first_line:
             raise ValueError(f"empty capture sample: {source}")
         first = json.loads(first_line)
@@ -73,7 +70,7 @@ def _stage_sample(source: Path, session: Path) -> None:
         "last_frame_seq": count,
         "previous_chunk_sha256": None,
     }
-    target.with_suffix(".gz.manifest.json").write_text(
+    target.with_name(target.name + ".manifest.json").write_text(
         json.dumps(manifest), encoding="utf-8"
     )
 
@@ -113,8 +110,9 @@ def _inputs(root: Path) -> tuple[list[Path], list[Path], list[Path]]:
         )
     # A sealed session's chunks form one input, including its hash chain.
     captures = set()
-    for path in root.rglob("*.jsonl.gz"):
-        captures.add(path.parent if path.name.startswith("chunk_") else path)
+    for pattern in ("*.jsonl.gz", "*.pmktpack"):
+        for path in root.rglob(pattern):
+            captures.add(path.parent if path.name.startswith("chunk_") else path)
     return (
         sorted(captures),
         sorted(p for p in root.rglob("*.parquet") if p.is_file()),
@@ -143,7 +141,7 @@ def open_dataset(data_dir: Path | None = None) -> Iterator[Dataset]:
     """Discover captures and Parquet, or use relative paths in bench-manifest.json.
 
     A session directory contains the recorder's sealed chunk/sidecar pairs. An
-    individual sealed chunk selects just that pair. Other gzip inputs must be
+    individual sealed chunk selects just that pair. Other capture inputs must be
     contiguous public_raw_frame.v1 samples starting at sequence 1.
     """
     kind = "fixture" if data_dir is None else "external"
@@ -178,14 +176,14 @@ def open_dataset(data_dir: Path | None = None) -> Iterator[Dataset]:
         for index, path in enumerate(capture_paths):
             if path.is_dir():
                 session = path
-                for chunk in sorted(path.glob("chunk_*.jsonl.gz")):
-                    record(chunk)
-                    record(chunk.with_suffix(".gz.manifest.json"))
-            elif path.name.endswith(".jsonl.gz"):
+                for chunk in list_session_chunks(path).chunks:
+                    record(chunk.path)
+                    record(chunk.path.with_name(chunk.path.name + ".manifest.json"))
+            elif path.name.endswith((".jsonl.gz", ".pmktpack")):
                 record(path)
                 session = Path(directory) / str(index)
                 if path.name.startswith("chunk_"):
-                    sidecar = path.with_suffix(".gz.manifest.json")
+                    sidecar = path.with_name(path.name + ".manifest.json")
                     record(sidecar)
                     session.mkdir()
                     shutil.copyfile(path, session / path.name)

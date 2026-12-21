@@ -14,7 +14,7 @@ struct Cli {
     #[arg(long, conflicts_with = "input")]
     session: Option<PathBuf>,
 
-    /// One or more standalone raw capture files (.jsonl, .jsonl.gz, .jsonl.zst).
+    /// One or more standalone raw capture files (.jsonl, .jsonl.gz, .jsonl.zst, .pmktpack).
     #[arg(long, short = 'i', conflicts_with = "session")]
     input: Vec<PathBuf>,
 

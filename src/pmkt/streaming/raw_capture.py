@@ -38,6 +38,7 @@ from statistics import median
 from websockets.asyncio.client import ClientConnection, connect
 from websockets.frames import Frame, Opcode
 
+from pmkt import _native
 from pmkt.exchanges.polymarket.ws import DEFAULT_HEARTBEAT_SECONDS
 from pmkt.exchanges.kalshi.ws import kalshi_public_subscription_payload
 from pmkt.exchanges.read_auth import (
@@ -382,7 +383,7 @@ class Tracker:
 
 
 class ChunkWriter:
-    """Synchronous sealed-chunk writer for a single owner and recording ID."""
+    """One session owner. Explicit gzip levels select the previous JSONL format."""
 
     def __init__(
         self,
@@ -391,7 +392,7 @@ class ChunkWriter:
         venue: str,
         instance: str,
         *,
-        gzip_level: int = GZIP_LEVEL,
+        gzip_level: int | None = None,
     ) -> None:
         self.root, self.recording_id, self.venue, self.instance = (
             root,
@@ -412,12 +413,13 @@ class ChunkWriter:
             + ","
         )
         self.gzip_level = gzip_level
+        self.encoding = "pmktpack.v1" if gzip_level is None else "jsonl.gz"
         self.seq = self.index = self.sealed_count = self.dropped = (
             self.dropped_total
         ) = 0
         self.previous: str | None = None
         self.file: BinaryIO | None = None
-        self.gz: gzip.GzipFile | None = None
+        self.stream: gzip.GzipFile | _native.PackedWriter | None = None
         self.part: Path | None = None
         self.paused = False
         self.opened = time.monotonic()
@@ -433,31 +435,46 @@ class ChunkWriter:
             return
         received_utc = utc() if recv_ts_ns is None else _utc_from_ns(recv_ts_ns)
         received_monotonic_ns = time.monotonic_ns() if recv_mono_ns is None else recv_mono_ns
-        managed_fields = ""
-        if recv_ts_ns is not None and (shard_id is not None or frame_type == "queue_gap"):
-            shard = "null" if shard_id is None else encode_basestring_ascii(shard_id)
-            managed_fields = f',"shard_id":{shard},"recv_ts_ns":{recv_ts_ns}'
-        data = (
-            f'{self.prefix}"connection_generation":{generation},"local_frame_seq":{self.seq + 1},'
-            f'"received_utc":{encode_basestring_ascii(received_utc)},"received_monotonic_ns":{received_monotonic_ns},'
-            f'"frame_type":{encode_basestring_ascii(frame_type)},"direction":{encode_basestring_ascii(direction)},'
-            f'"payload_raw":{encode_basestring_ascii(payload_raw)}{managed_fields}}}\n'
-        ).encode()
         if self.file is None:
             self.index += 1
-            self.part = self.root / f"chunk_{self.index:06d}.jsonl.gz.part"
+            extension = "pmktpack" if self.gzip_level is None else "jsonl.gz"
+            self.part = self.root / f"chunk_{self.index:06d}.{extension}.part"
             self.file = self.part.open("xb", buffering=0)
-            self.gz = gzip.GzipFile(
-                fileobj=self.file, mode="wb", compresslevel=self.gzip_level, mtime=0
-            )
+            if self.gzip_level is None:
+                self.stream = _native.PackedWriter(self.file)
+            else:
+                self.stream = gzip.GzipFile(
+                    fileobj=self.file, mode="wb", compresslevel=self.gzip_level, mtime=0
+                )
             self.opened, self.start, self.first = (
                 time.monotonic(),
                 received_utc,
                 self.seq + 1,
             )
             self.generations = set()
-        assert self.gz is not None
-        self.gz.write(data)
+        assert self.stream is not None
+        managed = (
+            (shard_id, recv_ts_ns)
+            if recv_ts_ns is not None and (shard_id is not None or frame_type == "queue_gap")
+            else None
+        )
+        if isinstance(self.stream, _native.PackedWriter):
+            self.stream.push(
+                self.venue, self.recording_id, generation, self.seq + 1,
+                received_utc, received_monotonic_ns, frame_type, direction, payload_raw, managed,
+            )
+        else:
+            managed_fields = ""
+            if managed is not None:
+                shard = "null" if shard_id is None else encode_basestring_ascii(shard_id)
+                managed_fields = f',"shard_id":{shard},"recv_ts_ns":{recv_ts_ns}'
+            data = (
+                f'{self.prefix}"connection_generation":{generation},"local_frame_seq":{self.seq + 1},'
+                f'"received_utc":{encode_basestring_ascii(received_utc)},"received_monotonic_ns":{received_monotonic_ns},'
+                f'"frame_type":{encode_basestring_ascii(frame_type)},"direction":{encode_basestring_ascii(direction)},'
+                f'"payload_raw":{encode_basestring_ascii(payload_raw)}{managed_fields}}}\n'
+            ).encode()
+            self.stream.write(data)
         self.seq += 1
         self.end = received_utc
         self.generations.add(generation)
@@ -478,9 +495,9 @@ class ChunkWriter:
         )
 
     def flush(self, sync=True):
-        if self.gz:
+        if self.stream:
             assert self.file is not None
-            self.gz.flush()
+            self.stream.flush()
             self.file.flush()
             if sync:
                 os.fsync(self.file.fileno())
@@ -488,8 +505,8 @@ class ChunkWriter:
     def seal(self, reason: str = "rotation") -> dict[str, Any] | None:
         if self.file is None:
             return None
-        assert self.gz is not None and self.part is not None
-        self.gz.close()
+        assert self.stream is not None and self.part is not None
+        self.stream.close()
         self.file.flush()
         os.fsync(self.file.fileno())
         self.file.close()
@@ -504,6 +521,7 @@ class ChunkWriter:
             instance=self.instance,
             recording_id=self.recording_id,
             filename=dest.name,
+            encoding=self.encoding,
             **hashes,
             frame_count=self.seq - self.first + 1,
             first_frame_seq=self.first,
@@ -522,7 +540,7 @@ class ChunkWriter:
         # Chain state lives in memory only, so uploaded-and-deleted predecessors are never re-read.
         self.previous = manifest["sha256"]
         self.sealed_count += 1
-        self.file = self.gz = None
+        self.file = self.stream = None
         return manifest
 
 
@@ -536,7 +554,7 @@ class NonblockingCaptureSink:
     def __init__(
         self, session: str | Path, *, venue: Literal["polymarket", "kalshi"],
         queue_size: int = 1024, chunk_seconds: float = CHUNK_SECONDS,
-        gzip_level: int = GZIP_LEVEL,
+        gzip_level: int | None = None,
     ) -> None:
         if venue not in {"polymarket", "kalshi"}:
             raise ValueError("unsupported venue")
@@ -544,7 +562,7 @@ class NonblockingCaptureSink:
             raise ValueError("queue_size must be a positive integer")
         if not math.isfinite(chunk_seconds) or chunk_seconds <= 0:
             raise ValueError("chunk_seconds must be finite and positive")
-        if type(gzip_level) is not int or not 1 <= gzip_level <= 9:
+        if gzip_level is not None and (type(gzip_level) is not int or not 1 <= gzip_level <= 9):
             raise ValueError("gzip_level must be an integer from 1 to 9")
         self._chunk_seconds = chunk_seconds
         self._writer = ChunkWriter(Path(session), str(uuid.uuid4()), venue, "managed_book",
@@ -673,14 +691,14 @@ class NonblockingCaptureSink:
             atomic(marker, {**self._state(), "partial": True})
             atomic(self.session / "PROVENANCE.json", dict(
                 capture_format=_MANAGED_CAPTURE_FORMAT, recording_id=self.recording_id, venue=self.venue,
-                started_utc=utc(), gzip_level=writer.gzip_level,
+                started_utc=utc(), gzip_level=writer.gzip_level, encoding=writer.encoding,
             ))
             self._drain(marker)
         except Exception as exc:
             self._record_error(exc)
             # Keep unsealed files under their original names. A full or offline
             # disk may also reject the status update, leaving the open marker.
-            for stream in (writer.gz, writer.file):
+            for stream in (writer.stream, writer.file):
                 if stream is not None:
                     with contextlib.suppress(OSError):
                         stream.close()
@@ -755,7 +773,7 @@ async def capture_raw_ws(
     backoff_max: float = BACKOFF_MAX,
     tick_seconds: float = TICK_SECONDS,
     supervise_seconds: float = SUPERVISE_SECONDS,
-    gzip_level: int = GZIP_LEVEL,
+    gzip_level: int | None = None,
     lag_warn_ms: float = LAG_WARN_MS,
     gap_reconnect_min_interval: float = GAP_RECONNECT_MIN_INTERVAL,
 ) -> str:
@@ -773,7 +791,7 @@ async def capture_raw_ws(
         )
     if venue not in WS_URLS:
         raise ValueError("venue must be polymarket or kalshi")
-    if not 1 <= gzip_level <= 9:
+    if gzip_level is not None and not 1 <= gzip_level <= 9:
         raise ValueError("gzip-level must be between 1 and 9")
     if not math.isfinite(chunk_seconds) or chunk_seconds <= 0:
         raise ValueError("chunk-seconds must be finite and positive")
@@ -857,6 +875,7 @@ async def capture_raw_ws(
                 source_hashes=source_hashes,
                 event_loop=event_loop_name(loop),
                 gzip_level=gzip_level,
+                encoding=writer.encoding,
                 lag_warn_ms=lag_warn_ms,
                 **DISCLAIMER,
             ),
@@ -1263,9 +1282,9 @@ async def capture_raw_ws(
             tracker.books.clear()
             try:
                 if reason.startswith("partial_"):
-                    if writer.gz:
+                    if writer.stream:
                         assert writer.file is not None
-                        writer.gz.close()
+                        writer.stream.close()
                         os.fsync(writer.file.fileno())
                         writer.file.close()  # Keep .part on fatal error as incomplete evidence.
                 else:

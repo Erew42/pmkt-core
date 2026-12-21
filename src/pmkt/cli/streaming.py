@@ -55,13 +55,13 @@ def record_raw_ws(
     end_utc: Annotated[str, typer.Option(help="Stop at this explicit UTC timestamp (ISO 8601).")],
     header_provider: Annotated[Optional[str], typer.Option(help="Kalshi read-auth provider MODULE:ATTRIBUTE.")] = None,
     chunk_seconds: Annotated[Optional[float], typer.Option(help="Chunk rotation period in seconds; uses the recorder default when omitted.", min=0.001)] = None,
-    gzip_level: Annotated[Optional[int], typer.Option(help="Gzip compression level; uses the recorder default when omitted.", min=1, max=9)] = None,
+    gzip_level: Annotated[Optional[int], typer.Option(help="Select gzip JSONL at this level. Omit for compact capture.", min=1, max=9)] = None,
     lag_warn_ms: Annotated[Optional[float], typer.Option(help="Warn above this sampled exchange-lag median in milliseconds; uses the recorder default when omitted.", min=0)] = None,
     low_free: Annotated[Optional[int], typer.Option(help="Warn below this many free disk bytes; recording continues.", min=0)] = None,
     critical_free: Annotated[Optional[int], typer.Option(help="Pause writing below this many free disk bytes and count dropped frames.", min=0)] = None,
     gap_reconnect_min_interval: Annotated[Optional[float], typer.Option(help="Minimum seconds between Kalshi gap reconnects; intervening gaps defer a reconnect until the interval expires.", min=0)] = None,
 ) -> None:
-    """Capture verbatim public WebSocket frames in gzip JSONL chunks (POSIX)."""
+    """Capture verbatim public WebSocket frames in compact chunks (POSIX)."""
     logging.basicConfig(level=logging.INFO)
     capture = _load_stream_collector("pmkt.streaming.raw_capture", "capture_raw_ws")
     run = _load_stream_collector("pmkt.streaming.raw_capture", "run")

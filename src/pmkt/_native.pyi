@@ -1,6 +1,6 @@
 from collections.abc import Sequence
 from decimal import Decimal
-from typing import Literal, TypedDict, final, overload
+from typing import BinaryIO, Literal, TypedDict, final, overload
 
 from pmkt.exchanges.kalshi.ws import KalshiOrderBookState
 from pmkt.exchanges.polymarket.ws import MarketBookState
@@ -81,3 +81,21 @@ def update_market_book(
 def update_kalshi_book(
     state: KalshiOrderBookState, event_type: str, body: dict[str, object], sid: int | None, seq: int | None,
 ) -> tuple[Decimal | None, Decimal | None]: ...
+
+@final
+class PackedWriter:
+    def __init__(self, file: BinaryIO) -> None: ...
+    def push(
+        self, venue: str, recording_id: str, connection_generation: int,
+        local_frame_seq: int, received_utc: str, received_monotonic_ns: int,
+        frame_type: str, direction: str, payload_raw: str,
+        managed: tuple[str | None, int] | None,
+    ) -> None: ...
+    def flush(self) -> None: ...
+    def close(self) -> None: ...
+
+@final
+class PackedReader:
+    def __init__(self, file: BinaryIO) -> None: ...
+    def __iter__(self) -> PackedReader: ...
+    def __next__(self) -> str: ...

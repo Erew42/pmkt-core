@@ -162,3 +162,25 @@ def test_wire_replay_reads_a_recorded_polymarket_book():
         replay.book("not-subscribed")
     with pytest.raises(ValueError):
         WireReplay("polymarket", [], [])
+
+
+def test_compact_capture_discovery_and_manifests(tmp_path):
+    from pmkt.streaming.raw_capture import ChunkWriter
+
+    session = tmp_path / "session"
+    session.mkdir()
+    writer = ChunkWriter(session, "run", "polymarket", "instance")
+    for raw in ("PING", ' {"escaped":"\\u0041"} '):
+        writer.write("text", raw, 1)
+        writer.seal()
+    with open_dataset(tmp_path) as dataset:
+        (capture,) = dataset.captures
+        assert [f["payload_raw"] for f in capture.envelopes()] == ["PING", ' {"escaped":"\\u0041"} ']
+        assert len(dataset.provenance["files"]) == 4
+    (tmp_path / "bench-manifest.json").write_text(json.dumps({
+        "captures": ["session/chunk_000001.pmktpack"],
+    }))
+    with open_dataset(tmp_path) as dataset:
+        (capture,) = dataset.captures
+        assert capture.frames == 1
+        assert next(capture.envelopes())["payload_raw"] == "PING"

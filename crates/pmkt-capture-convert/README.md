@@ -1,6 +1,6 @@
 # pmkt-capture-convert
 
-Standalone Rust batch converter that reads verified `pmkt` raw WebSocket capture sessions (`.jsonl.gz` or `.jsonl.zst` plus `.manifest.json` hash chains) and emits 4 Zstandard-compressed Parquet tables:
+Standalone Rust batch converter that reads verified `pmkt` raw WebSocket capture sessions (`.pmktpack`, `.jsonl.gz` or `.jsonl.zst` plus `.manifest.json` hash chains) and emits 4 Zstandard-compressed Parquet tables:
 
 - `book_updates.parquet` — Polymarket `price_change` (`size_abs`) and Kalshi `orderbook_delta` (`size_delta`).
 - `book_snapshots.parquet` — 1 row per snapshot with `side1_present`/`side2_present` and nested `List<Struct<price, size>>` ladders (Polymarket `bids`/`asks`, Kalshi `yes`/`no`).

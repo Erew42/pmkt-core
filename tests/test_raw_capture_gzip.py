@@ -23,12 +23,11 @@ def test_gzip_levels_reach_compressor_and_preserve_exact_envelopes(
     monkeypatch.setattr(rr.time, "monotonic_ns", lambda: 123456789)
     payloads = [' [{"n":1.000, "escape":"\\u00e3"}] \n', "PING", "not JSON"]
     decompressed = []
-    for level in (None, 1, 6, 9):
+    for level in (1, 6, 9):
         session = tmp_path / str(level) / "session"
         session.mkdir(parents=True)
-        options = {} if level is None else dict(gzip_level=level)
         writer = rr.ChunkWriter(
-            session, "rec", "polymarket", "polymarket_00", **options
+            session, "rec", "polymarket", "polymarket_00", gzip_level=level
         )
         envelopes = [
             dict(
@@ -62,5 +61,5 @@ def test_gzip_levels_reach_compressor_and_preserve_exact_envelopes(
         assert [e["payload_raw"] for e in envelopes] == payloads
         assert validate_chunk(chunk, str(chunk) + ".manifest.json")["ok"]
         decompressed.append(lines)
-    assert calls == [(rr.GZIP_LEVEL, 0), (1, 0), (6, 0), (9, 0)]
+    assert calls == [(1, 0), (6, 0), (9, 0)]
     assert all(lines == decompressed[0] for lines in decompressed)
