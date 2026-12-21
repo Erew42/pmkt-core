@@ -1,0 +1,19 @@
+[package]
+name = "pmkt-capture-pack"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Experimental lossless block codec for public market-data messages"
+
+[workspace]
+
+[lints.rust]
+unsafe_code = "forbid"
+warnings = "deny"
+
+[dependencies]
+anyhow = "1"
+memchr = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+zstd = "0.13"

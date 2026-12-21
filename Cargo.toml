@@ -1,6 +1,6 @@
 [workspace]
 members = ["crates/pmkt-engine", "crates/pmkt-py"]
-exclude = ["crates/pmkt-capture-convert"]
+exclude = ["crates/pmkt-capture-convert", "crates/pmkt-capture-pack"]
 resolver = "2"
 
 [workspace.lints.rust]
