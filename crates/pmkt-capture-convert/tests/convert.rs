@@ -685,7 +685,7 @@ fn fallback_classification_arbitrary_precision_negative_trade_and_snapshot_rg_si
 
 #[test]
 fn verified_compact_capture_preserves_shard_and_observation_time() {
-    use pmkt_capture_pack::{ChunkWriter, Frame, Managed};
+    use pmkt_capture_pack::{ChunkWriter, Frame, Receipt};
     let dir = TempDir::new().unwrap();
     let name = "chunk_000001.pmktpack";
     let path = dir.path().join(name);
@@ -695,15 +695,14 @@ fn verified_compact_capture_preserves_shard_and_observation_time() {
         recording_id: "rec",
         connection_generation: 1,
         local_frame_seq: 1,
-        received_utc: "2026-11-03T02:34:37.109000007+00:00",
         received_monotonic_ns: 7,
         frame_type: "text",
         direction: "received",
         payload_raw: r#"{"event_type":"book","asset_id":"111","market":"0xabc","timestamp":"1793673340000","bids":[],"asks":[]}"#,
-        managed: Some(Managed {
+        receipt: Receipt::Managed {
             shard_id: Some("p07"),
             recv_ts_ns: 1793673277109000007,
-        }),
+        },
     };
     writer.push(frame).unwrap();
     writer.flush_block().unwrap();
@@ -713,10 +712,10 @@ fn verified_compact_capture_preserves_shard_and_observation_time() {
             frame_type: "queue_gap",
             direction: "local",
             payload_raw: r#"{"dropped_frames":2}"#,
-            managed: Some(Managed {
+            receipt: Receipt::Managed {
                 shard_id: None,
                 recv_ts_ns: 1793673277109000007,
-            }),
+            },
             ..frame
         })
         .unwrap();
@@ -724,7 +723,7 @@ fn verified_compact_capture_preserves_shard_and_observation_time() {
     let (sha, size) = sha256_file(&path).unwrap();
     let manifest = serde_json::json!({
         "schema":"polymarket.public_raw_chunk.v1","venue":"polymarket","recording_id":"rec",
-        "filename":name,"encoding":"pmktpack.v1","sha256":sha,"size_bytes":size,
+        "filename":name,"encoding":"pmktpack.v2","sha256":sha,"size_bytes":size,
         "frame_count":2,"first_frame_seq":1,"last_frame_seq":2,"previous_chunk_sha256":null
     });
     fs::write(

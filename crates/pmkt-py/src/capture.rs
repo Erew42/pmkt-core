@@ -1,6 +1,6 @@
 //! Use the file already opened by the session owner. This preserves exclusive
 //! creation, pre-read verification, fsync and rename on the same file.
-use pmkt_capture_pack::{ChunkReader, ChunkWriter, Frame, Managed};
+use pmkt_capture_pack::{ChunkReader, ChunkWriter, Frame, Receipt};
 use pyo3::{exceptions::PyOSError, prelude::*, types::PyBytes};
 use std::io::{self, BufRead, BufReader, Read, Write};
 
@@ -71,27 +71,34 @@ impl PackedWriter {
         recording_id: &str,
         connection_generation: u64,
         local_frame_seq: u64,
-        received_utc: &str,
+        received_ns: u64,
         received_monotonic_ns: u64,
         frame_type: &str,
         direction: &str,
         payload_raw: &str,
-        managed: Option<(Option<&str>, u64)>,
+        supplied: bool,
+        shard_id: Option<&str>,
     ) -> PyResult<()> {
+        let receipt = if !supplied {
+            Receipt::Local(received_ns)
+        } else if shard_id.is_some() || frame_type == "queue_gap" {
+            Receipt::Managed {
+                shard_id,
+                recv_ts_ns: received_ns,
+            }
+        } else {
+            Receipt::Supplied(received_ns)
+        };
         let frame = Frame {
             venue,
             recording_id,
             connection_generation,
             local_frame_seq,
-            received_utc,
+            receipt,
             received_monotonic_ns,
             frame_type,
             direction,
             payload_raw,
-            managed: managed.map(|(shard_id, recv_ts_ns)| Managed {
-                shard_id,
-                recv_ts_ns,
-            }),
         };
         let writer = self.writer()?;
         py.detach(|| writer.push(frame)).map_err(storage_error)

@@ -382,6 +382,17 @@ class Tracker:
         self.seqs[sid] = seq
 
 
+def _chunk_utc(stamp: str | tuple[int, bool]) -> str:
+    """Format the two manifest endpoints with the same precision as replay."""
+    if isinstance(stamp, str):
+        return stamp
+    ns, supplied = stamp
+    if supplied:
+        return _utc_from_ns(ns)
+    seconds, nanos = divmod(ns, 10**9)
+    return datetime.fromtimestamp(seconds, timezone.utc).replace(microsecond=nanos // 1000).isoformat()
+
+
 class ChunkWriter:
     """One session owner. Explicit gzip levels select the previous JSONL format."""
 
@@ -413,7 +424,7 @@ class ChunkWriter:
             + ","
         )
         self.gzip_level = gzip_level
-        self.encoding = "pmktpack.v1" if gzip_level is None else "jsonl.gz"
+        self.encoding = "pmktpack.v2" if gzip_level is None else "jsonl.gz"
         self.seq = self.index = self.sealed_count = self.dropped = (
             self.dropped_total
         ) = 0
@@ -433,7 +444,11 @@ class ChunkWriter:
             self.dropped += 1
             self.dropped_total += 1
             return
-        received_utc = utc() if recv_ts_ns is None else _utc_from_ns(recv_ts_ns)
+        stamp: str | tuple[int, bool]
+        if self.gzip_level is None:
+            stamp = (time.time_ns(), False) if recv_ts_ns is None else (recv_ts_ns, True)
+        else:
+            stamp = utc() if recv_ts_ns is None else _utc_from_ns(recv_ts_ns)
         received_monotonic_ns = time.monotonic_ns() if recv_mono_ns is None else recv_mono_ns
         if self.file is None:
             self.index += 1
@@ -448,35 +463,32 @@ class ChunkWriter:
                 )
             self.opened, self.start, self.first = (
                 time.monotonic(),
-                received_utc,
+                stamp,
                 self.seq + 1,
             )
             self.generations = set()
         assert self.stream is not None
-        managed = (
-            (shard_id, recv_ts_ns)
-            if recv_ts_ns is not None and (shard_id is not None or frame_type == "queue_gap")
-            else None
-        )
         if isinstance(self.stream, _native.PackedWriter):
+            assert isinstance(stamp, tuple)
             self.stream.push(
                 self.venue, self.recording_id, generation, self.seq + 1,
-                received_utc, received_monotonic_ns, frame_type, direction, payload_raw, managed,
+                stamp[0], received_monotonic_ns, frame_type, direction, payload_raw, stamp[1], shard_id,
             )
         else:
+            assert isinstance(stamp, str)
             managed_fields = ""
-            if managed is not None:
+            if recv_ts_ns is not None and (shard_id is not None or frame_type == "queue_gap"):
                 shard = "null" if shard_id is None else encode_basestring_ascii(shard_id)
                 managed_fields = f',"shard_id":{shard},"recv_ts_ns":{recv_ts_ns}'
             data = (
                 f'{self.prefix}"connection_generation":{generation},"local_frame_seq":{self.seq + 1},'
-                f'"received_utc":{encode_basestring_ascii(received_utc)},"received_monotonic_ns":{received_monotonic_ns},'
+                f'"received_utc":{encode_basestring_ascii(stamp)},"received_monotonic_ns":{received_monotonic_ns},'
                 f'"frame_type":{encode_basestring_ascii(frame_type)},"direction":{encode_basestring_ascii(direction)},'
                 f'"payload_raw":{encode_basestring_ascii(payload_raw)}{managed_fields}}}\n'
             ).encode()
             self.stream.write(data)
         self.seq += 1
-        self.end = received_utc
+        self.end = stamp
         self.generations.add(generation)
 
     def pause(self):
@@ -527,8 +539,8 @@ class ChunkWriter:
             first_frame_seq=self.first,
             last_frame_seq=self.seq,
             connection_generations=sorted(self.generations),
-            start_utc=self.start,
-            end_utc=self.end,
+            start_utc=_chunk_utc(self.start),
+            end_utc=_chunk_utc(self.end),
             previous_chunk_sha256=self.previous,
             requires_prior_chunks=self.previous is not None,
             standalone=False,

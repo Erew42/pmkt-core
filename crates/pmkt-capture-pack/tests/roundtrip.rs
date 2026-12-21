@@ -1,4 +1,4 @@
-use pmkt_capture_pack::{ChunkReader, ChunkWriter, Frame, Managed};
+use pmkt_capture_pack::{ChunkReader, ChunkWriter, Frame, Receipt};
 use serde_json::{Value, json};
 use std::io::Read;
 fn frame(payload: &str, seq: u64) -> Frame<'_> {
@@ -7,16 +7,40 @@ fn frame(payload: &str, seq: u64) -> Frame<'_> {
         recording_id: "run",
         connection_generation: 1,
         local_frame_seq: seq,
-        received_utc: "2026-01-02T03:04:05.000000006+00:00",
         received_monotonic_ns: seq,
         frame_type: "text",
         direction: "received",
         payload_raw: payload,
-        managed: Some(Managed {
+        receipt: Receipt::Managed {
             shard_id: Some("p14"),
             recv_ts_ns: seq,
-        }),
+        },
     }
+}
+fn expected_frame(f: Frame<'_>) -> Value {
+    let mut row = json!({
+        "schema":format!("{}.public_raw_frame.v1", f.venue),
+        "venue":f.venue, "recording_id":f.recording_id, "connection_generation":f.connection_generation,
+        "local_frame_seq":f.local_frame_seq, "received_monotonic_ns":f.received_monotonic_ns,
+        "frame_type":f.frame_type, "direction":f.direction, "payload_raw":f.payload_raw,
+    });
+    row["received_utc"] = match f.receipt {
+        Receipt::Local(0) => json!("1970-01-01T00:00:00+00:00"),
+        Receipt::Managed {
+            shard_id,
+            recv_ts_ns,
+        } => {
+            row["shard_id"] = json!(shard_id);
+            row["recv_ts_ns"] = json!(recv_ts_ns);
+            if recv_ts_ns == u64::MAX {
+                json!("2554-07-21T23:34:33.709551615+00:00")
+            } else {
+                json!(format!("1970-01-01T00:00:00.{recv_ts_ns:09}+00:00"))
+            }
+        }
+        _ => panic!("unexpected fixture clock"),
+    };
+    row
 }
 fn read(bytes: &[u8]) -> anyhow::Result<Vec<Value>> {
     let mut text = String::new();
@@ -32,8 +56,7 @@ fn separate_chunks_decode_without_history() {
         let mut writer = ChunkWriter::new(Vec::new()).unwrap();
         let obs = frame("PONG", receive);
         writer.push(obs).unwrap();
-        let mut expected = json!(obs);
-        expected["schema"] = json!("polymarket.public_raw_frame.v1");
+        let expected = expected_frame(obs);
         assert_eq!(read(&writer.finish().unwrap()).unwrap(), [expected]);
     }
 }
@@ -54,19 +77,17 @@ fn compare(messages: &[&str]) {
             f.venue = "kalshi";
         }
         if i % 3 == 0 {
-            f.managed = None;
+            f.receipt = Receipt::Local(0);
         }
         if i % 3 == 1 {
-            f.managed = Some(Managed {
+            f.receipt = Receipt::Managed {
                 shard_id: None,
                 recv_ts_ns: u64::MAX,
-            });
+            };
         }
         f.received_monotonic_ns = if i % 2 == 0 { u64::MAX } else { 0 };
         f.connection_generation = i as u64 / 4;
-        let mut row = json!(f);
-        row["schema"] = json!(format!("{}.public_raw_frame.v1", f.venue));
-        expected.push(row);
+        expected.push(expected_frame(f));
         w.push(f).unwrap();
         if i % 2 == 1 {
             w.flush_block().unwrap();

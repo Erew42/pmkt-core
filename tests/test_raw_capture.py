@@ -1811,7 +1811,7 @@ async def test_loop_stall_latest_frame_sampling_and_provenance_only_disclaimers(
     assert live["subscribed_channels"] == []
     provenance = json.loads((session / "PROVENANCE.json").read_text())
     assert provenance["lag_warn_ms"] == rr.LAG_WARN_MS
-    assert provenance["gzip_level"] is None and provenance["encoding"] == "pmktpack.v1"
+    assert provenance["gzip_level"] is None and provenance["encoding"] == "pmktpack.v2"
     assert {key: provenance[key] for key in rr.DISCLAIMER} == rr.DISCLAIMER
     for path in session.glob("*.json"):
         if path.name != "PROVENANCE.json":
