@@ -405,6 +405,13 @@ fn receipt_utc(o: &mut Vec<u8>, ns: u64, local: bool) {
     o.extend_from_slice(b"+00:00");
 }
 
+/// Spelling of a supplied receive time, as used in frames and chunk manifests.
+pub fn utc(ns: u64) -> String {
+    let mut out = Vec::with_capacity(35);
+    receipt_utc(&mut out, ns, false);
+    out.iter().map(|&b| char::from(b)).collect()
+}
+
 fn civil(o: &mut Vec<u8>, ms: u64) {
     calendar_second(o, ms / 1000);
     let mut f = ms % 1000;

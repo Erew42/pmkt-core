@@ -39,6 +39,9 @@ jobs:
       - run: cargo fmt --manifest-path crates/pmkt-capture-pack/Cargo.toml -- --check
       - run: cargo clippy --manifest-path crates/pmkt-capture-pack/Cargo.toml --all-targets --locked -- -D warnings
       - run: cargo test --manifest-path crates/pmkt-capture-pack/Cargo.toml --release --locked
+      - run: cargo fmt --manifest-path crates/pmkt-capture-record/Cargo.toml -- --check
+      - run: cargo clippy --manifest-path crates/pmkt-capture-record/Cargo.toml --all-targets --locked -- -D warnings
+      - run: cargo test --manifest-path crates/pmkt-capture-record/Cargo.toml --locked
 
   pytest:
     runs-on: ubuntu-latest
