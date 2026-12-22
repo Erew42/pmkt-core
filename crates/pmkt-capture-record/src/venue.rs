@@ -191,20 +191,19 @@ impl Link {
     /// means the connection can no longer be trusted.
     pub fn read(&mut self, text: &str, books: bool, lag: bool) -> Result<Seen> {
         match self.venue {
-            Venue::Kalshi => self.read_kalshi(text),
+            Venue::Kalshi => self.read_kalshi(text, lag),
             Venue::Polymarket => self.read_polymarket(text, books, lag),
         }
     }
 
-    fn read_kalshi(&mut self, text: &str) -> Result<Seen> {
+    fn read_kalshi(&mut self, text: &str, lag: bool) -> Result<Seen> {
+        if !lag && let Some((sid, seq)) = book_change(text) {
+            self.count(sid, seq)?;
+            return Ok(Seen::default());
+        }
         let message: KalshiMessage = serde_json::from_str(text).context("unreadable message")?;
-        // Books, trades, announcements and "ok" replies share one count per subscription.
-        if let (Some(sid), Some(got)) = (message.sid, message.seq)
-            && let Some(last) = self.last_seq.insert(sid, got)
-            && got != last + 1
-        {
-            let expected = last + 1;
-            return Err(Gap { sid, expected, got }.into());
+        if let (Some(sid), Some(seq)) = (message.sid, message.seq) {
+            self.count(sid, seq)?;
         }
         let body = message.msg.map_or("null", RawValue::get);
         let mut seen = Seen {
@@ -227,6 +226,14 @@ impl Link {
         Ok(seen)
     }
 
+    /// Books, trades, announcements and "ok" replies share one count per subscription.
+    fn count(&mut self, sid: u64, got: u64) -> Result<(), Gap> {
+        match self.last_seq.insert(sid, got).map(|last| last + 1) {
+            Some(expected) if got != expected => Err(Gap { sid, expected, got }),
+            _ => Ok(()),
+        }
+    }
+
     fn read_polymarket(&mut self, text: &str, books: bool, lag: bool) -> Result<Seen> {
         let mut seen = Seen::default();
         let has = |value: &str| memmem::find(text.as_bytes(), value.as_bytes()).is_some();
@@ -246,6 +253,15 @@ impl Link {
         }
         Ok(seen)
     }
+}
+
+/// Subscription and number of a Kalshi book change. Nearly every message is one,
+/// and reading the rest of it would cost the most.
+fn book_change(text: &str) -> Option<(u64, u64)> {
+    let rest = text.strip_prefix("{\"type\":\"orderbook_delta\",\"sid\":")?;
+    let (sid, rest) = rest.split_once(",\"seq\":")?;
+    let (seq, _) = rest.split_once(",\"msg\":{")?;
+    Some((sid.parse().ok()?, seq.parse().ok()?))
 }
 
 fn timestamp(text: &str) -> Option<i64> {

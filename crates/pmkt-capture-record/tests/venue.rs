@@ -87,23 +87,27 @@ fn kalshi_adds_markets_once_both_subscriptions_have_numbers() {
 
 #[test]
 fn kalshi_counts_every_numbered_message_per_subscription() {
-    let mut link = Link::new(Venue::Kalshi, false);
-    let mut read = |kind: &str, sid: u64, seq: u64| {
-        let msg = json!({"market_ticker": "A"});
-        let text = json!({"type": kind, "sid": sid, "seq": seq, "msg": msg}).to_string();
-        link.read(&text, true, true)
-    };
-    assert_eq!(read("orderbook_snapshot", 1, 1).unwrap().books, ["A"]);
-    read("trade", 2, 1).unwrap();
-    read("ok", 1, 2).unwrap();
-    read("orderbook_delta", 1, 3).unwrap();
-    assert!(read("market_lifecycle_v2", 3, 1).unwrap().announcement);
-    read("trade", 2, 2).unwrap();
-    let error = read("orderbook_delta", 1, 5).unwrap_err();
-    assert_eq!(
-        serde_json::to_value(error.downcast_ref::<Gap>().unwrap()).unwrap(),
-        json!({"sid": 1, "expected": 4, "got": 5})
-    );
+    // Without the lateness, book changes take a shorter way.
+    for lag in [true, false] {
+        let mut link = Link::new(Venue::Kalshi, false);
+        let mut read = |kind: &str, sid: u64, seq: u64| {
+            let head = format!(r#"{{"type":"{kind}","sid":{sid},"seq":{seq},"#);
+            let text = head + r#""msg":{"market_ticker":"A"},"sending_ts_ms":9}"#;
+            link.read(&text, true, lag)
+        };
+        assert_eq!(read("orderbook_snapshot", 1, 1).unwrap().books, ["A"]);
+        read("trade", 2, 1).unwrap();
+        read("ok", 1, 2).unwrap();
+        let change = read("orderbook_delta", 1, 3).unwrap();
+        assert_eq!(change.sent_ms, lag.then_some(9));
+        assert!(read("market_lifecycle_v2", 3, 1).unwrap().announcement);
+        read("trade", 2, 2).unwrap();
+        let error = read("orderbook_delta", 1, 5).unwrap_err();
+        assert_eq!(
+            serde_json::to_value(error.downcast_ref::<Gap>().unwrap()).unwrap(),
+            json!({"sid": 1, "expected": 4, "got": 5})
+        );
+    }
 }
 
 #[test]
