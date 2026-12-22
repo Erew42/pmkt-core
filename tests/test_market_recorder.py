@@ -164,6 +164,7 @@ async def steps(count=4):
 
 async def test_markets_are_spread_over_connections(start, monkeypatch):
     monkeypatch.setattr(market_recorder, "PER_CONNECTION", 4)
+    monkeypatch.setattr(market_recorder, "AT_START", 4)
     recording = await start(Listing(*(market(name) for name in "abcde")), settings={"exclude": {"market": ["e"]}})
     await until(lambda: len(commands(recording)) == 2)
 
@@ -181,6 +182,7 @@ async def test_markets_are_spread_over_connections(start, monkeypatch):
 
 async def test_new_markets_join_once_and_only_if_selected(start, monkeypatch):
     monkeypatch.setattr(market_recorder, "PER_CONNECTION", 4)
+    monkeypatch.setattr(market_recorder, "AT_START", 4)
     source = Listing(market("a"))
     recording = await start(source, settings={"include": {"tag": ["politics"]}})
     source.markets += [market("b"), market("c"), market("goal", "sports")]
@@ -195,6 +197,25 @@ async def test_new_markets_join_once_and_only_if_selected(start, monkeypatch):
         (0, "a-yes", True), (0, "b-yes", True), (1, "c-yes", False),
     ]
     assert source.lookups == [["event-b", "event-goal"], ["event-c"]]
+
+
+async def test_new_markets_are_spread_because_they_are_the_busiest(start, monkeypatch):
+    monkeypatch.setattr(market_recorder, "PER_CONNECTION", 4)
+    monkeypatch.setattr(market_recorder, "AT_START", 2)
+    source = Listing(*(market(name) for name in "abcdefgh"))
+    recording = await start(source)
+    await until(lambda: len(commands(recording)) == 8)
+
+    async def join(names):
+        source.markets += [market(name) for name in names]
+        await announce(recording, *names)
+        await until(lambda: f"{names[-1]}-no" in recorded(recording))
+        return [c["connection"] for c in commands(recording) if c["markets"][0][0] in names]
+
+    assert await join("ijklmnop") == [0, 1, 2, 3, 4, 5, 6, 7]
+    # Every connection is full now. Several new ones open, so that they share what follows.
+    assert await join("q") == [8]
+    assert await join("r") == [9]
 
 
 async def test_a_new_market_can_reach_the_listing_late_or_never(start, monkeypatch):

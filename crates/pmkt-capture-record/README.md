@@ -14,7 +14,7 @@ The first line holds the settings:
 
 ```json
 {"venue": "kalshi", "url": "wss://...", "session": "/data/run/kalshi", "recording_id": "<uuid>",
- "settings": {"any": "object"}, "tuning": {"read_pause_ms": 5}}
+ "settings": {"any": "object"}, "tuning": {"read_pause_ms": 10}}
 ```
 
 `session` must not exist yet. `settings` is kept in `PROVENANCE.json`. `tuning` is optional, and
