@@ -33,6 +33,12 @@ pub fn decode(message: &Value) -> Result<Event> {
                 book_channel: message["msg"]["channel"] == "orderbook_delta",
             });
         }
+        "ok" => {
+            return Ok(Event::SubscriptionUpdated(Sequence {
+                sid: message["sid"].as_i64(),
+                seq: message["seq"].as_i64(),
+            }));
+        }
         "error" => return Ok(Event::SubscriptionError),
         "orderbook_snapshot" | "orderbook_delta" => {}
         _ => return Ok(Event::Other),

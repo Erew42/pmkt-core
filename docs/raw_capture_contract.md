@@ -308,6 +308,11 @@ from provenance or the observed subscription. For Kalshi, the replay uses the
 recorded book subscription command and requires its matching acknowledgement.
 Archives without a command ID emit `missing_kalshi_command_id` and retain the
 raw frames for inspection.
+Markets can join a running subscription through a recorded Polymarket
+`operation: "subscribe"` message or a Kalshi `add_markets` command. Existing
+books keep their state. Kalshi's reply to that command shares the sequence of
+the book messages and is checked with them. A new generation can use a different
+market list.
 The live kernel supports the YES price basis. An explicit different basis
 yields `unsupported_kalshi_price_mode` and leaves those books unavailable.
 

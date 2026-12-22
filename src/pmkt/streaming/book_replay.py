@@ -209,7 +209,7 @@ class RawCaptureReplay:
     def _subscribe(self, shard: _Shard, frame: RawFrame) -> str | None:
         data = self._payload(frame.payload_raw)
         if frame.frame_type in {"connecting", "connected"}:
-            self._set_instruments(shard, data.get("instruments"))
+            self._add_instruments(shard, data.get("instruments"))
             liveness_ns = _field(data, "liveness_ns", int, self.session)
             snapshot_ns = _field(data, "snapshot_ns", int, self.session)
             if not liveness_ns or not snapshot_ns or (shard.feed is not None and (
@@ -220,17 +220,29 @@ class RawCaptureReplay:
             if frame.frame_type == "connecting":
                 return None
         elif self._venue == "polymarket":
-            self._set_instruments(shard, data.get("assets_ids"))
+            self._add_instruments(shard, data.get("assets_ids"))
+            if shard.subscribed and data.get("operation") == "subscribe":
+                return None
         if self._venue == "kalshi":
             if frame.frame_type == "subscription":
                 params = _field(data, "params", dict, self.session)
+                if data.get("cmd") == "update_subscription":
+                    if params.get("action") != "add_markets":
+                        raise RawCaptureError(
+                            f"{self.session}: unsupported subscription update {params.get('action')!r}"
+                        )
+                    self._add_instruments(shard, params.get("market_tickers"))
+                    if params.get("use_yes_price", True) is True:
+                        return None
+                    shard.disconnect("unsupported_kalshi_price_mode")
+                    return "unsupported_kalshi_price_mode"
                 command_id = data.get("id")
                 channels = _field(params, "channels", list, self.session)
                 if "orderbook_delta" not in channels:
                     if command_id is not None:
                         shard.other_channels[_command_id(command_id, self.session)] = channels
                     return None
-                self._set_instruments(shard, params.get("market_tickers"))
+                self._add_instruments(shard, params.get("market_tickers"))
                 use_yes_price = params.get("use_yes_price", True)
             else:
                 command_id = data.get("command_id")
@@ -247,11 +259,14 @@ class RawCaptureReplay:
         shard.invalidate("subscription_changed")
         return None
 
-    def _set_instruments(self, shard: _Shard, value: object) -> None:
-        instruments = _instruments(value, self.session)
-        if shard.instruments and set(shard.instruments) != set(instruments):
-            raise RawCaptureError(f"{self.session}: shard subscription instruments changed")
-        shard.instruments = instruments
+    def _add_instruments(self, shard: _Shard, value: object) -> None:
+        """Follow a growing market list. A market missing after a reconnect gets no new baseline."""
+        known = set(shard.instruments)
+        added = [item for item in _instruments(value, self.session) if item not in known]
+        if added:
+            shard.instruments = [*shard.instruments, *added]
+            if shard.feed is not None:
+                shard.feed.add_instruments(added)
 
     def _apply(self, frame: RawFrame) -> ReplayGap | None:
         shard_id = frame.shard_id if isinstance(frame, ManagedRawFrame) else "0"
