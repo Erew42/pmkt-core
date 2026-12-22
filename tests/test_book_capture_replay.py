@@ -143,6 +143,83 @@ def test_kalshi_requires_the_recorded_ack_and_recovers_after_sequence_break(tmp_
     assert [book is not None for book in books] == [False, False, False, False, True, False, False, True]
 
 
+def _record(writer, *messages, generation=1):
+    for message in messages:
+        sent = "cmd" in message or "assets_ids" in message
+        writer.write("subscription" if sent else "text", json.dumps(message), generation, "sent" if sent else "received")
+
+
+def _usable(session):
+    """Usable books after every step. Any gap fails the test."""
+    replay, steps, known = RawCaptureReplay(session), [], set()
+    for item in replay:
+        assert not isinstance(item, ReplayGap), item
+        if item.frame_type == "subscription":
+            data = json.loads(item.payload_raw)
+            known.update(data.get("assets_ids") or data["params"]["market_tickers"])
+        steps.append("".join(i for i in sorted(known) if replay.book("0", i) is not None))
+    return steps
+
+
+def _update(action, *tickers, command=20, sid=7):
+    return {"id": command, "cmd": "update_subscription",
+            "params": {"sids": [sid], "market_tickers": list(tickers), "action": action}}
+
+
+def test_kalshi_market_joins_a_running_subscription(tmp_path):
+    venue = "kalshi"
+    writer = ChunkWriter(tmp_path, "id", venue, "k")
+    _seed(writer, venue)
+    _record(
+        writer, _ack(19), snapshot(venue, "a", 1), snapshot(venue, "b", 2),
+        _update("add_markets", "c"),
+        {"type": "ok", "id": 20, "sid": 7, "seq": 3, "msg": {"market_tickers": ["a", "b", "c"]}},
+        snapshot(venue, "c", 4),
+        _update("add_markets", "c", command=21, sid=8),
+        {"type": "ok", "id": 21, "sid": 8, "seq": 1, "msg": {"market_tickers": ["a", "b", "c"]}},
+        delta(venue, "a", 5),
+    )
+    writer.seal()
+    assert _usable(tmp_path) == ["", "", "a", "ab", "ab", "ab", "abc", "abc", "abc", "abc"]
+
+
+def test_replay_rejects_a_market_removed_from_a_running_subscription(tmp_path):
+    writer = ChunkWriter(tmp_path, "id", "kalshi", "k")
+    _seed(writer, "kalshi")
+    _record(writer, _ack(19), snapshot("kalshi"), _update("delete_markets", "a"))
+    writer.seal()
+    with pytest.raises(RawCaptureError, match="delete_markets"):
+        list(RawCaptureReplay(tmp_path))
+
+
+def test_polymarket_subscription_sent_in_parts_keeps_earlier_books(tmp_path):
+    venue = "polymarket"
+    writer = ChunkWriter(tmp_path, "id", venue, "p")
+    _record(
+        writer, {"type": "market", "assets_ids": ["a"]}, snapshot(venue, "a"),
+        {"operation": "subscribe", "assets_ids": ["b"]}, delta(venue, "a"), snapshot(venue, "b"),
+        {"operation": "subscribe", "assets_ids": ["c"]}, snapshot(venue, "c"),
+    )
+    writer.seal()
+    assert _usable(tmp_path) == ["", "a", "a", "a", "ab", "ab", "abc"]
+
+
+@pytest.mark.parametrize("venue", ["polymarket", "kalshi"])
+def test_reconnect_with_a_new_market_list_starts_from_its_own_books(tmp_path, venue):
+    writer = ChunkWriter(tmp_path, "id", venue, "x")
+    _seed(writer, venue)
+    _record(writer, *([_ack(19)] if venue == "kalshi" else []), snapshot(venue, "a", 1), snapshot(venue, "b", 2))
+    if venue == "kalshi":
+        _record(writer, {"id": 30, "cmd": "subscribe", "params": {
+            "channels": ["orderbook_delta"], "market_tickers": ["b", "c"], "use_yes_price": True,
+        }}, _ack(30), generation=2)
+    else:
+        _record(writer, {"type": "market", "assets_ids": ["b", "c"]}, generation=2)
+    _record(writer, snapshot(venue, "b", 1), snapshot(venue, "c", 2), generation=2)
+    writer.seal()
+    assert _usable(tmp_path)[-5:] == (["ab", "", "", "b", "bc"] if venue == "kalshi" else ["a", "ab", "", "b", "bc"])
+
+
 @pytest.mark.parametrize(("command", "yes", "gap"), [
     (19, False, "unsupported_kalshi_price_mode"),
     (None, True, "missing_kalshi_command_id"),

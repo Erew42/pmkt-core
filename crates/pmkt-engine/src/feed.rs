@@ -6,7 +6,7 @@ use crate::{
     health::{
         CORRECTIVE_DELTA_GRACE_NS, Flags, Integrity, QualityFlag as F, Recovery, RecoveryReason,
     },
-    wire::{self, Event, SourceTime},
+    wire::{self, Event, Sequence, SourceTime},
 };
 use std::collections::BTreeMap;
 
@@ -177,6 +177,12 @@ impl ShardFeed {
     pub fn with_polymarket_socket_liveness(mut self) -> Self {
         self.polymarket_socket_liveness = true;
         self
+    }
+    /// Add books to a running subscription. Known books keep their state.
+    pub fn add_instruments(&mut self, instruments: impl IntoIterator<Item = impl Into<String>>) {
+        for id in instruments {
+            self.books.subscribe(id.into());
+        }
     }
     pub fn connected(
         &mut self,
@@ -443,6 +449,16 @@ impl ShardFeed {
                             return Err(Error::Invalid("invalid_subscription_ack".into()));
                         }
                         *sub = Subscription::Kalshi(sid.unwrap());
+                        continue;
+                    }
+                    // A reply to added markets shares the sequence of the book messages.
+                    Event::SubscriptionUpdated(Sequence {
+                        sid: Some(sid),
+                        seq: Some(seq),
+                    }) if matches!(sub, Subscription::Kalshi(book) if book == sid) => {
+                        if self.books.count(*sid, *seq) {
+                            return Err(Error::Invalid("subscription_sequence_gap".into()));
+                        }
                         continue;
                     }
                     Event::Books(updates) => {
