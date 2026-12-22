@@ -515,6 +515,7 @@ class AsyncGammaClient:
         related_tags: bool | None = None,
         exclude_tag_id: str | None = None,
         condition_ids: Sequence[str] | None = None,
+        slug: str | None = None,
         order: str | None = None,
         ascending: bool | None = None,
         expiry: OperationExpiry | None = None,
@@ -532,6 +533,7 @@ class AsyncGammaClient:
                 "related_tags": related_tags,
                 "exclude_tag_id": exclude_tag_id,
                 "condition_ids": list(condition_ids) if condition_ids else None,
+                "slug": slug,
                 "order": order,
                 "ascending": ascending,
             },
@@ -677,6 +679,48 @@ class AsyncGammaClient:
             for event in page:
                 yield event
             current_offset += len(page)
+
+    async def iter_events_keyset(
+        self,
+        *,
+        limit: int = 100,
+        closed: bool | None = None,
+        event_ids: Sequence[str] | None = None,
+        slugs: Sequence[str] | None = None,
+        tag_slug: str | None = None,
+        expiry: OperationExpiry | None = None,
+    ) -> AsyncIterator[dict[str, Any]]:
+        """Iterate over raw /events/keyset rows with their tags and markets.
+
+        ``/events`` rejects offsets above 2,000, so only this endpoint reaches
+        every open event.
+        """
+        self._validate_keyset_limit(limit)
+        cursor: str | None = None
+        seen_cursors: set[str] = set()
+        while True:
+            page = await self._http.request_json(
+                "GET",
+                "/events/keyset",
+                params={
+                    "limit": limit,
+                    "after_cursor": cursor,
+                    "closed": closed,
+                    "id": list(event_ids) if event_ids else None,
+                    "slug": list(slugs) if slugs else None,
+                    "tag_slug": tag_slug,
+                },
+                expiry=expiry,
+            )
+            events = page.get("events") if isinstance(page, dict) else None
+            if not isinstance(events, list):
+                raise TypeError("Expected keyset response field 'events' to be a list")
+            for event in events:
+                yield event
+            cursor = normalize_polymarket_cursor(page.get("next_cursor"))
+            if polymarket_cursor_stop_reason(cursor) or cursor in seen_cursors:
+                break
+            seen_cursors.add(cursor)
 
 
 def _require_nonempty_string(value: object, name: str) -> None:

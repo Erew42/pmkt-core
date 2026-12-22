@@ -105,6 +105,52 @@ installed version.
   otherwise it uses asyncio. Deadline completion exits zero; partial stops exit
   nonzero. Deployment and upload tools are downstream responsibilities.
 
+- `record-market`: record every market of one venue, or a selection, until stopped
+  (Linux). It starts the Rust program
+  [`pmkt-capture-record`](crates/pmkt-capture-record/README.md), adds new markets
+  about once a minute and starts a new recording every day at 10:30 UTC. The new
+  recording overlaps the old one by 10 minutes, and each can be read on its own.
+
+  ```bash
+  cargo build --release --locked --manifest-path crates/pmkt-capture-record/Cargo.toml
+  pmkt record-market --venue polymarket --out /data/recordings --selection selection.json \
+    --recorder crates/pmkt-capture-record/target/release/pmkt-capture-record
+  ```
+
+  Run it once per venue. Kalshi needs `--header-provider MODULE:ATTRIBUTE`, as
+  `record-raw-ws` does. `--end-utc` sets an end time. SIGTERM and SIGINT stop
+  the recording and save everything. The exit code is 0 after such an end and 1
+  for a wrong selection, an incomplete recording or a recorder that stopped by
+  itself, for example because less than 2 GB of disk space was free.
+
+  All of Polymarket arrived at about 100 Mbit/s in December 2026. The overlap needs
+  twice that. On a slower line messages arrive late, which the status file shows.
+
+  `OUT/VENUE/YYYYmmddTHHMMSSZ/` holds a recording in the
+  [managed layout](docs/raw_capture_contract.md). The file
+  `YYYYmmddTHHMMSSZ.status.json` next to it is renewed every five seconds with
+  the connections, lateness, missing order books and the last problem.
+
+  The selection file names what to include and exclude per venue. The levels are
+  `category`, `series`, `event` and `market` for Kalshi, and `tag`, `event` and
+  `market` for Polymarket, where events and markets go by slug and a market also
+  by condition ID:
+
+  ```json
+  {
+    "kalshi": {"exclude": {"category": ["Sports"]}, "include": {"event": ["KXSB-27"]}},
+    "polymarket": {"include": {"tag": ["politics", "crypto"]}}
+  }
+  ```
+
+  The most specific name decides about a market, and at the same level exclusion
+  wins. The broadest names decide about all other markets: with `include` names
+  there, nothing else is recorded, otherwise everything not excluded is. The
+  example records all of Kalshi except sports, plus one sports event, and only
+  politics and crypto from Polymarket. Without a file, or without a part for the
+  venue, every market is recorded. A name the venue does not know stops the start.
+  Changes apply when the command is started again.
+
 ## Resolution commands
 
 - `resolve-market-resolutions`: build canonical market-resolution evidence.

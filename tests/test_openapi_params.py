@@ -72,6 +72,7 @@ def test_gamma_keyset_contract_uses_qualified_arrays_and_envelope() -> None:
         "tag_id",
         "related_tags",
         "condition_ids",
+        "slug",
     }
     assert params["limit"]["schema"]["maximum"] == 100
     assert params["closed"]["schema"]["default"] is False

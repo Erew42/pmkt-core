@@ -423,6 +423,7 @@ async def test_kalshi_events_page_serializes_params() -> None:
             cursor="abc",
             status="open",
             series_ticker="KXSERIES",
+            tickers=["KXSERIES-1", "KXSERIES-2"],
             with_nested_markets=True,
         )
 
@@ -434,6 +435,7 @@ async def test_kalshi_events_page_serializes_params() -> None:
                 "cursor": "abc",
                 "status": "open",
                 "series_ticker": "KXSERIES",
+                "tickers": "KXSERIES-1,KXSERIES-2",
                 "with_nested_markets": "true",
             },
         )

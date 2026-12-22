@@ -1171,6 +1171,7 @@ class AsyncKalshiClient:
         cursor: str | None = None,
         status: str | None = None,
         series_ticker: str | None = None,
+        tickers: str | Iterable[str] | None = None,
         with_nested_markets: bool | None = None,
         expiry: OperationExpiry | None = None,
     ) -> dict[str, Any]:
@@ -1183,6 +1184,7 @@ class AsyncKalshiClient:
                 "cursor": cursor,
                 "status": status,
                 "series_ticker": series_ticker,
+                "tickers": _normalize_tickers(tickers),
                 "with_nested_markets": with_nested_markets,
             },
             expiry=expiry,

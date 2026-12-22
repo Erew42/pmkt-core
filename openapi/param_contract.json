@@ -21,7 +21,20 @@
           "closed": {"required": false},
           "tag_id": {"required": false},
           "related_tags": {"required": false},
-          "condition_ids": {"required": false}
+          "condition_ids": {"required": false},
+          "slug": {"required": false}
+        }
+      }
+    },
+    "/events/keyset": {
+      "get": {
+        "params": {
+          "limit": {"required": false},
+          "after_cursor": {"required": false},
+          "closed": {"required": false},
+          "id": {"required": false},
+          "slug": {"required": false},
+          "tag_slug": {"required": false}
         }
       }
     },

@@ -59,6 +59,8 @@ columns and dtypes run `pmkt schema show <version>`; this page is a map, not a s
   controls as `<venue>.public_raw_frame.v1` envelopes with per-chunk JSON
   manifests. Timestamps describe collector receipt. A local hash chain
   verifies stored evidence. See the [artifact contract](raw_capture_contract.md).
+- **Market recording.** `record-market` records all or selected markets of one venue
+  with the Rust program `pmkt-capture-record`, one recording per day.
 - **Topbook, depth.** `topbook.v1`: best bid/ask per instrument. `depth.v1`: one
   row per level of a full-book snapshot (`is_delta` is always false).
 - **Snapshot and delta.** Polymarket `book` is a snapshot, `price_change` a delta
