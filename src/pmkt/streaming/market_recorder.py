@@ -11,6 +11,7 @@ import asyncio
 from collections.abc import AsyncIterator, Mapping, Sequence
 import contextlib
 from datetime import datetime, time as clock_time, timedelta, timezone
+import heapq
 import json
 import logging
 import math
@@ -31,7 +32,9 @@ from pmkt.streaming.market_selection import (
 
 logger = logging.getLogger(__name__)
 
+# Instruments per connection: at most, and at the start, which leaves room for new markets.
 PER_CONNECTION = 5_000
+AT_START = 4_000
 # How often new markets are looked up and added.
 STEP_S = 60.0
 # Planned markets are added this long before they open, so their first orders are recorded.
@@ -180,16 +183,21 @@ class MarketRecording:
             del self._planned[market.market_id]
         markets, self._ready = self._ready + due, []
         size = sum(len(market.instruments) for market in markets)
-        if self._sizes and self._sizes[-1] + size <= PER_CONNECTION:
-            if markets:
-                await self._add(len(self._sizes) - 1, markets)
-            return
-        # Spread evenly, because neighbours in the listing are busy at the same time.
         # Kalshi's first connection also announces markets, so it opens without any.
-        count = max(1, math.ceil(size / PER_CONNECTION))
-        for index in range(count):
-            self._sizes.append(0)
-            await self._add(len(self._sizes) - 1, markets[index::count])
+        batches: dict[int, list[ListedMarket]] = {} if self._sizes else {0: []}
+        if sum(self._sizes) + size > PER_CONNECTION * len(self._sizes) or not self._sizes:
+            opened = max(math.ceil(size / AT_START), len(self._sizes) // 4, 1)
+            self._sizes += [0] * opened
+        # New markets are the busiest, for example games about to start. On one connection
+        # they overflowed Kalshi's buffer for it, so each goes to the emptiest connection.
+        emptiest = [(size, index) for index, size in enumerate(self._sizes)]
+        heapq.heapify(emptiest)
+        for market in markets:
+            size, index = emptiest[0]
+            batches.setdefault(index, []).append(market)
+            heapq.heapreplace(emptiest, (size + len(market.instruments), index))
+        for index, batch in sorted(batches.items()):
+            await self._add(index, batch)
 
     async def _add(self, connection: int, markets: list[ListedMarket]) -> None:
         instruments = [name for market in markets for name in market.instruments]

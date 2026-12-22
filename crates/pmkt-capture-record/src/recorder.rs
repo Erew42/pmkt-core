@@ -56,7 +56,7 @@ pub struct Tuning {
 impl Default for Tuning {
     fn default() -> Self {
         Self {
-            read_pause_ms: 5,
+            read_pause_ms: 10,
             queue_mb: 512,
             min_free_mb: 2048,
             chunk_ms: 60_000,
