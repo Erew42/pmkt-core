@@ -19,6 +19,7 @@ import pytest
 from websockets.asyncio.client import connect
 from websockets.asyncio.server import serve
 
+from pmkt import _native
 from pmkt.streaming import raw_capture as rr
 from raw_capture_helpers import requires_posix_capture
 
@@ -44,13 +45,9 @@ def market_list(tmp_path, venue, ids, name=None):
 
 
 def frames(session):
-    out = []
-    for chunk in sorted(session.glob("chunk_*.jsonl.gz")):
-        out += [
-            json.loads(line)
-            for line in gzip.decompress(chunk.read_bytes()).splitlines()
-        ]
-    return out
+    from pmkt.streaming.raw_reader import read_session
+
+    return [vars(frame) for frame in read_session(session)]
 
 
 def manifests(session):
@@ -360,7 +357,7 @@ def test_root_rejects_symlinks_at_every_level(tmp_path, link_depth):
 
 
 def test_writer_is_lossless_hashes_and_chains(tmp_path):
-    writer = rr.ChunkWriter(tmp_path, "rec", "kalshi", "kalshi_00")
+    writer = rr.ChunkWriter(tmp_path, "rec", "kalshi", "kalshi_00", gzip_level=6)
     payloads = [
         ' [ {"type":"orderbook_delta", "n":1.000} ] \n',
         '{"unicode":"SÃƒÂ£o Paulo", "escape":"\\u00e3"}',
@@ -1814,7 +1811,7 @@ async def test_loop_stall_latest_frame_sampling_and_provenance_only_disclaimers(
     assert live["subscribed_channels"] == []
     provenance = json.loads((session / "PROVENANCE.json").read_text())
     assert provenance["lag_warn_ms"] == rr.LAG_WARN_MS
-    assert provenance["gzip_level"] == rr.GZIP_LEVEL
+    assert provenance["gzip_level"] is None and provenance["encoding"] == "pmktpack.v2"
     assert {key: provenance[key] for key in rr.DISCLAIMER} == rr.DISCLAIMER
     for path in session.glob("*.json"):
         if path.name != "PROVENANCE.json":
@@ -1963,11 +1960,10 @@ async def test_terminal_seal_failure_reports_partial_and_retains_evidence(
     assert final["active_partial_filename"] == partial.name
     assert final["final_chunk_sha256"] is None and final["closed_chunk_count"] == 0
     assert seal_attempts == [partial]
-    assert not list(session.glob("*.jsonl.gz"))
+    assert not list(session.glob("*.pmktpack"))
     assert not list(session.glob("*.manifest.json"))
-    evidence = [
-        json.loads(line) for line in gzip.decompress(partial.read_bytes()).splitlines()
-    ]
+    with partial.open("rb") as file:
+        evidence = [json.loads(line) for line in _native.PackedReader(file)]
     assert [frame["frame_type"] for frame in evidence] == ["subscription", "text"]
     assert evidence[-1]["payload_raw"] == book
     assert feed.closed and feed.active_recv == 0

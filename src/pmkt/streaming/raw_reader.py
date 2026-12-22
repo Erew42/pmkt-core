@@ -1,8 +1,8 @@
 """Streaming reads of sealed public raw WebSocket captures (no venue I/O).
 
 Layout written by ``raw_capture.ChunkWriter``: one session directory per
-process holds ``chunk_NNNNNN.jsonl.gz`` files, each with a sibling
-``.manifest.json``. The writer seals a chunk in this order: close the gzip
+process holds compact or gzip JSONL chunks, each with a sibling
+``.manifest.json``. The writer seals a chunk in this order: close the compressed
 stream, hash the compressed ``.part`` file, rename it to its final name, then
 write the manifest atomically through a ``.tmp`` file. So a chunk without a
 manifest is a crash between rename and manifest, and is never read here.
@@ -17,10 +17,14 @@ import re
 import zlib
 from collections import Counter
 from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
+
+from pmkt import _native
 
 
 class RawCaptureError(ValueError):
@@ -94,15 +98,20 @@ class ChunkGap:
 # The writer numbers chunks from 1 with ``{index:06d}``, so a long session
 # goes from chunk_999999 to chunk_1000000. Hence "6 or more digits" here, and
 # the canonical-name check in _sealed_chunk rejects extra zero padding.
-_CHUNK_NAME = re.compile(r"chunk_([0-9]{6,})\.jsonl\.gz\Z")
+_CHUNK_NAME = re.compile(r"chunk_([0-9]{6,})\.(jsonl\.gz|pmktpack)\Z")
 _MANAGED_CAPTURE_FORMAT = "managed_book.v1"
 _LOSS_EVENTS = {"queue_gap", "seq_gap", "disk_pause_gap"}
 
 
+@lru_cache(maxsize=1)
+def _utc_second(seconds: int) -> str:
+    # Thousands of adjacent observations share this calendar conversion.
+    return f"{datetime.fromtimestamp(seconds, timezone.utc):%Y-%m-%dT%H:%M:%S}"
+
+
 def _utc_from_ns(value: int) -> str:
     seconds, nanos = divmod(value, 10**9)
-    utc = datetime.fromtimestamp(seconds, timezone.utc)
-    return f"{utc:%Y-%m-%dT%H:%M:%S}.{nanos:09d}+00:00"
+    return f"{_utc_second(seconds)}.{nanos:09d}+00:00"
 
 
 def _chunk_index(chunk: SealedChunk) -> int:
@@ -144,7 +153,7 @@ def _sealed_chunk(path: Path) -> SealedChunk:
     if (
         match is None
         or int(match[1]) < 1
-        or path.name != f"chunk_{int(match[1]):06d}.jsonl.gz"
+        or path.name != f"chunk_{int(match[1]):06d}.{match[2]}"
     ):
         raise RawCaptureError(f"{path}: expected a published chunk filename")
     manifest_path = path.with_name(path.name + ".manifest.json")
@@ -213,6 +222,9 @@ def list_session_chunks(session: str | Path) -> SessionChunks:
                 incomplete.append(path)
     # Sort numerically: as strings, chunk_1000000 would sort before chunk_999999.
     chunks.sort(key=_chunk_index)
+    for previous, current in zip(chunks, chunks[1:]):
+        if _chunk_index(previous) == _chunk_index(current):
+            raise RawCaptureError(f"{root}: duplicate published chunk index {_chunk_index(current)}")
     managed_session = False
     if prov_path := files.get("PROVENANCE.json"):
         try:
@@ -285,6 +297,15 @@ def read_chunk(path: str | Path, *, verify: bool = True) -> Iterator[RawFrame]:
     yield from _read_chunk(_sealed_chunk(Path(path)), verify=verify)
 
 
+@contextmanager
+def _envelopes(file: BinaryIO, path: Path) -> Iterator[Iterator[str]]:
+    if path.suffix == ".pmktpack":
+        yield _native.PackedReader(file)
+    else:
+        with gzip.open(file, "rt", encoding="utf-8") as source:
+            yield source
+
+
 def _read_chunk(chunk: SealedChunk, *, verify: bool) -> Iterator[RawFrame]:
     path, manifest = chunk.path, chunk.manifest
     count = 0
@@ -307,7 +328,7 @@ def _read_chunk(chunk: SealedChunk, *, verify: bool) -> Iterator[RawFrame]:
                     if actual != manifest[key]:
                         raise RawCaptureError(f"{path}: {key} mismatch")
                 compressed.seek(0)
-            with gzip.open(compressed, "rt", encoding="utf-8") as source:
+            with _envelopes(compressed, path) as source:
                 decoder = json.JSONDecoder(object_pairs_hook=_reject_duplicate_keys)
                 for line_number, line in enumerate(source, 1):
                     try:
@@ -340,7 +361,7 @@ def _read_chunk(chunk: SealedChunk, *, verify: bool) -> Iterator[RawFrame]:
                     last = frame.local_frame_seq
                     count += 1
                     yield frame
-    # gzip.BadGzipFile is an OSError. A truncated stream raises EOFError and
+    # Compact decoding errors and gzip.BadGzipFile are OSErrors. A truncated stream raises EOFError and
     # bad deflate data raises zlib.error. Invalid UTF-8 surfaces as
     # UnicodeError while lines are iterated, outside the per-line try above.
     except (OSError, EOFError, UnicodeError, zlib.error) as exc:

@@ -8,7 +8,8 @@ use serde::Serialize;
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
 
-const MAGIC: &[u8; 8] = b"PMKTPK\0\x01";
+const MAGIC_V1: &[u8; 8] = b"PMKTPK\0\x01";
+const MAGIC: &[u8; 8] = b"PMKTPK\0\x02";
 const MAX_ID: usize = 256;
 const YEAR_10000_MS: u64 = 253_402_300_800_000;
 const BLOCK_TARGET: usize = 8 << 20;
@@ -17,27 +18,52 @@ const MAX_PAYLOAD: usize = 32 << 20;
 const MAX_FIELD: usize = 64 << 10;
 const MAX_BLOCK: usize = 48 << 20;
 
-/// Optional paired fields on managed-feed observations, including queue gaps.
-#[derive(Serialize, Debug, Clone, Copy)]
-pub struct Managed<'a> {
-    pub shard_id: Option<&'a str>,
-    pub recv_ts_ns: u64,
+/// The collector clock and the envelope layout it came from. A supplied
+/// timestamp may also occur on a plain frame with no managed-feed fields.
+#[derive(Debug, Clone, Copy)]
+pub enum Receipt<'a> {
+    Local(u64),
+    Supplied(u64),
+    Managed {
+        shard_id: Option<&'a str>,
+        recv_ts_ns: u64,
+    },
 }
 
-/// Original envelope fields. The schema name is derived from the venue.
-#[derive(Serialize, Debug, Clone, Copy)]
+/// Wall and monotonic clocks are independent. Both are in nanoseconds.
+#[derive(Debug, Clone, Copy)]
 pub struct Frame<'a> {
     pub venue: &'a str,
     pub recording_id: &'a str,
     pub connection_generation: u64,
     pub local_frame_seq: u64,
-    pub received_utc: &'a str,
+    pub receipt: Receipt<'a>,
     pub received_monotonic_ns: u64,
     pub frame_type: &'a str,
     pub direction: &'a str,
     pub payload_raw: &'a str,
+}
+
+#[derive(Serialize)]
+struct Managed<'a> {
+    shard_id: Option<&'a str>,
+    recv_ts_ns: u64,
+}
+
+#[derive(Serialize)]
+struct Envelope<'a> {
+    schema: String,
+    venue: &'a str,
+    recording_id: &'a str,
+    connection_generation: u64,
+    local_frame_seq: u64,
+    received_utc: &'a str,
+    received_monotonic_ns: u64,
+    frame_type: &'a str,
+    direction: &'a str,
+    payload_raw: &'a str,
     #[serde(flatten)]
-    pub managed: Option<Managed<'a>>,
+    managed: Option<Managed<'a>>,
 }
 
 const COLS: usize = 17;
@@ -340,8 +366,7 @@ struct Delta {
     sent: u64,
 }
 // Gregorian date from Unix days, using 400-year eras beginning in March.
-fn civil(o: &mut Vec<u8>, ms: u64) {
-    let s = ms / 1000;
+fn calendar_second(o: &mut Vec<u8>, s: u64) {
     let z = (s / 86400) as i64 + 719468;
     let t = s % 86400;
     let era = z.div_euclid(146097);
@@ -363,6 +388,26 @@ fn civil(o: &mut Vec<u8>, ms: u64) {
     digits(o, t / 60 % 60, 2);
     o.push(b':');
     digits(o, t % 60, 2);
+}
+
+// Match the original standalone datetime.isoformat() spelling (including
+// whole seconds) and the nine fixed decimal places on supplied timestamps.
+fn receipt_utc(o: &mut Vec<u8>, ns: u64, local: bool) {
+    o.clear();
+    calendar_second(o, ns / 1_000_000_000);
+    let fraction = ns % 1_000_000_000;
+    if !local {
+        o.push(b'.');
+        digits(o, fraction, 9);
+    } else if fraction >= 1000 {
+        o.push(b'.');
+        digits(o, fraction / 1000, 6);
+    }
+    o.extend_from_slice(b"+00:00");
+}
+
+fn civil(o: &mut Vec<u8>, ms: u64) {
+    calendar_second(o, ms / 1000);
     let mut f = ms % 1000;
     if f > 0 {
         let mut w = 3;
@@ -460,7 +505,6 @@ impl Packer {
         for field in [
             frame.venue,
             frame.recording_id,
-            frame.received_utc,
             frame.frame_type,
             frame.direction,
         ] {
@@ -472,19 +516,24 @@ impl Packer {
             frame.local_frame_seq.wrapping_sub(self.s.sequence) as i64,
         );
         self.s.sequence = frame.local_frame_seq;
-        if let Some(obs) = frame.managed {
-            meta.push(if obs.shard_id.is_some() { 2 } else { 1 });
-            if let Some(shard) = obs.shard_id {
-                bytes(meta, shard.as_bytes());
-            }
-            puti(
-                &mut self.c[WALL],
-                obs.recv_ts_ns.wrapping_sub(self.s.wall) as i64,
-            );
-            self.s.wall = obs.recv_ts_ns;
-        } else {
-            meta.push(0);
+        let (tag, wall, shard) = match frame.receipt {
+            Receipt::Local(ns) => (0, ns, None),
+            Receipt::Managed {
+                shard_id: None,
+                recv_ts_ns,
+            } => (1, recv_ts_ns, None),
+            Receipt::Managed {
+                shard_id,
+                recv_ts_ns,
+            } => (2, recv_ts_ns, shard_id),
+            Receipt::Supplied(ns) => (3, ns, None),
+        };
+        meta.push(tag);
+        if let Some(shard) = shard {
+            bytes(meta, shard.as_bytes());
         }
+        puti(&mut self.c[WALL], wall.wrapping_sub(self.s.wall) as i64);
+        self.s.wall = wall;
         puti(&mut self.c[RECV], recv_ns.wrapping_sub(self.s.recv) as i64);
         self.s.recv = recv_ns;
         let k = if p.starts_with(b"{\"market\"") {
@@ -843,10 +892,15 @@ impl<W: Write> ChunkWriter<W> {
         let fields = [
             frame.venue,
             frame.recording_id,
-            frame.received_utc,
             frame.frame_type,
             frame.direction,
-            frame.managed.and_then(|m| m.shard_id).unwrap_or(""),
+            match frame.receipt {
+                Receipt::Managed {
+                    shard_id: Some(shard),
+                    ..
+                } => shard,
+                _ => "",
+            },
         ];
         if frame.payload_raw.len() > MAX_PAYLOAD || fields.iter().any(|f| f.len() > MAX_FIELD) {
             self.out = None;
@@ -1074,6 +1128,8 @@ fn read_length(r: &mut impl Read) -> Result<usize> {
 /// validates the version. Read to EOF to validate the final block and trailer.
 pub struct ChunkReader<R> {
     input: R,
+    v1: bool,
+    utc: Vec<u8>,
     state: State,
     columns: Columns,
     payload: Vec<u8>,
@@ -1088,9 +1144,12 @@ impl<R: Read> ChunkReader<R> {
     pub fn new(mut input: R) -> Result<Self> {
         let mut magic = [0; 8];
         input.read_exact(&mut magic)?;
-        ensure!(&magic == MAGIC, "unknown compact capture version");
+        let v1 = &magic == MAGIC_V1;
+        ensure!(v1 || &magic == MAGIC, "unknown compact capture version");
         Ok(Self {
             input,
+            v1,
+            utc: Vec::new(),
             state: State::default(),
             columns: Default::default(),
             payload: vec![],
@@ -1147,34 +1206,44 @@ impl<R: Read> ChunkReader<R> {
         let meta = &mut c[META];
         let venue = meta.field()?;
         let recording_id = meta.field()?;
-        let received_utc = meta.field()?;
+        let legacy_utc = self.v1.then(|| meta.field()).transpose()?;
         let frame_type = meta.field()?;
         let direction = meta.field()?;
         let generation = meta.get()?;
         s.sequence = meta.delta(s.sequence)?;
         let tag = meta.byte()?;
-        ensure!(tag <= 2, "invalid observation type");
+        ensure!(
+            tag <= 2 || (!self.v1 && tag == 3),
+            "invalid observation type"
+        );
         let shard = (tag == 2).then(|| meta.field()).transpose()?;
-        let wall = if tag != 0 {
+        // v1 stored a literal UTC string for every observation and only
+        // advanced the wall column for managed observations.
+        if !self.v1 || tag != 0 {
             s.wall = c[WALL].delta(s.wall)?;
-            s.wall
-        } else {
-            0
-        };
+        }
         let text = |range: std::ops::Range<usize>| std::str::from_utf8(&c[META].data[range]);
-        let managed = if tag != 0 {
+        let received_utc = match legacy_utc {
+            Some(range) => text(range)?,
+            None => {
+                receipt_utc(&mut self.utc, s.wall, tag == 0);
+                std::str::from_utf8(&self.utc)?
+            }
+        };
+        let managed = if matches!(tag, 1 | 2) {
             Some(Managed {
                 shard_id: shard.map(text).transpose()?,
-                recv_ts_ns: wall,
+                recv_ts_ns: s.wall,
             })
         } else {
             None
         };
         let venue = text(venue)?;
-        let frame = Frame {
+        let envelope = Envelope {
+            schema: format!("{venue}.public_raw_frame.v1"),
             venue,
             recording_id: text(recording_id)?,
-            received_utc: text(received_utc)?,
+            received_utc,
             frame_type: text(frame_type)?,
             direction: text(direction)?,
             connection_generation: generation,
@@ -1183,20 +1252,8 @@ impl<R: Read> ChunkReader<R> {
             payload_raw: std::str::from_utf8(&self.payload)?,
             managed,
         };
-        #[derive(Serialize)]
-        struct Envelope<'a> {
-            schema: String,
-            #[serde(flatten)]
-            frame: Frame<'a>,
-        }
         self.line.clear();
-        serde_json::to_writer(
-            &mut self.line,
-            &Envelope {
-                schema: format!("{venue}.public_raw_frame.v1"),
-                frame,
-            },
-        )?;
+        serde_json::to_writer(&mut self.line, &envelope)?;
         self.line.push(b'\n');
         self.offset = 0;
         Ok(true)

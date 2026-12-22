@@ -87,7 +87,9 @@ installed version.
   can flag an incomplete tail. Standalone collector state is advisory.
 - `collect-books` and `collect-kalshi-books`: collect current public books over REST.
 - `record-raw-ws`: capture verbatim public WebSocket frames for one connection
-  and its reconnects in rotating gzip JSONL chunks (POSIX).
+  and its reconnects in rotating compact `.pmktpack` chunks (POSIX).
+  Pass `--gzip-level 6` for the previous gzip JSONL format. Upgrade readers and
+  archive filters before writing compact chunks.
   See the [raw capture contract](docs/raw_capture_contract.md).
   Supply `--venue polymarket|kalshi`, `--markets LIST.json`, absolute
   `--runs-root RUNS` and `--root RUNS/RUN/INSTANCE`, and `--end-utc` with an

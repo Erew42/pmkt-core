@@ -30,7 +30,7 @@ def test_inspection_verifies_counts_without_decoding_payloads(tmp_path):
     assert report["connection_generations"] == [1, 2]
     assert report["frame_type_counts"] == {"subscription": 1, "text": 2}
     assert report["direction_counts"] == {"received": 2, "sent": 1}
-    assert report["compressed_bytes"] == sum(p.stat().st_size for p in tmp_path.glob("*.gz"))
+    assert report["compressed_bytes"] == sum(p.stat().st_size for p in tmp_path.glob("*.pmktpack"))
 
 
 def test_inspection_reports_missing_prefix_and_middle_and_unsealed_files(tmp_path):
@@ -39,10 +39,10 @@ def test_inspection_reports_missing_prefix_and_middle_and_unsealed_files(tmp_pat
         writer.write("text", "{}", generation)
         writer.seal()
     for index in (1, 3):
-        chunk = tmp_path / f"chunk_{index:06d}.jsonl.gz"
+        chunk = tmp_path / f"chunk_{index:06d}.pmktpack"
         chunk.unlink()
         chunk.with_name(chunk.name + ".manifest.json").unlink()
-    (tmp_path / "chunk_000005.jsonl.gz.part").write_bytes(b"unfinished")
+    (tmp_path / "chunk_000005.pmktpack.part").write_bytes(b"unfinished")
 
     result = CliRunner().invoke(app, ["inspect-raw-capture", str(tmp_path)])
 
@@ -52,7 +52,7 @@ def test_inspection_reports_missing_prefix_and_middle_and_unsealed_files(tmp_pat
     assert report["missing_chunk_count"] == 2
     assert report["missing_recorded_frame_count"] == 2
     assert [g["first_missing"] for g in report["chunk_gaps"]] == [1, 3]
-    assert report["incomplete_files"] == ["chunk_000005.jsonl.gz.part"]
+    assert report["incomplete_files"] == ["chunk_000005.pmktpack.part"]
 
 
 @pytest.mark.parametrize("event", ["seq_gap", "disk_pause_gap"])
@@ -96,7 +96,7 @@ def test_archived_prefix_alone_is_verified_with_gaps(tmp_path):
     for generation in (1, 2):
         writer.write("text", "{}", generation)
         writer.seal()
-    chunk = tmp_path / "chunk_000001.jsonl.gz"
+    chunk = tmp_path / "chunk_000001.pmktpack"
     chunk.unlink()
     chunk.with_name(chunk.name + ".manifest.json").unlink()
 

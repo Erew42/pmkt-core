@@ -48,7 +48,7 @@ def test_python_inspector_exit_statuses_and_replay_invalidation(tmp_path, monkey
         pytest.fail("the inspector should only use the Python verifier")
 
     monkeypatch.setattr(_native, "inspect_raw_capture", native_called, raising=False)
-    writer = ChunkWriter(tmp_path, "id", "polymarket", "p")
+    writer = ChunkWriter(tmp_path, "id", "polymarket", "p", gzip_level=6)
     _seed(writer, "polymarket")
     writer.write("text", json.dumps(snapshot("polymarket")), 1)
     writer.seal()
@@ -273,7 +273,7 @@ async def test_enospc_keeps_trading_and_leaves_prior_seals_and_partial_file(tmp_
     status, output = _inspect(path)
     assert status == 3
     assert "CAPTURE_OPEN.part" in json.loads(output)["incomplete_files"]
-    assert list(path.glob("chunk_*.jsonl.gz.part"))
+    assert list(path.glob("chunk_*.pmktpack.part"))
 
 
 @pytest.mark.asyncio
@@ -283,7 +283,7 @@ async def test_managed_final_inventory_flags_a_missing_suffix(tmp_path):
     kind, wire = "frame", b"[]"
     try:
         sink(BookFrameObservation("polymarket", "0", 1, 1, 1, kind, wire))
-        await until(lambda: (path / "chunk_000001.jsonl.gz.manifest.json").exists())
+        await until(lambda: (path / "chunk_000001.pmktpack.manifest.json").exists())
         sink(BookFrameObservation("polymarket", "0", 1, 2, 2, kind, wire))
     finally:
         await sink.close()
