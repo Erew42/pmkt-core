@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from pathlib import Path
 import re
 
@@ -23,6 +24,7 @@ PUBLIC_COMMANDS = {
     "markets",
     "query",
     "record-topbooks",
+    "record-market",
     "record-raw-ws",
     "resolve-market-resolutions",
     "schema",
@@ -50,6 +52,63 @@ def test_public_cli_registers_only_core_command_families() -> None:
 
     assert PUBLIC_COMMANDS == registered
     assert PRIVATE_COMMANDS.isdisjoint(registered)
+
+
+@pytest.mark.parametrize("complete", [True, False])
+def test_record_market_reads_its_part_of_the_selection(monkeypatch, tmp_path, complete):
+    calls = []
+
+    async def record_markets(source, **options):
+        calls.append((source.levels, options))
+        return complete
+
+    monkeypatch.setattr("pmkt.cli.streaming.record_markets", record_markets)
+    selection = tmp_path / "selection.json"
+    selection.write_text('{"polymarket": {"include": {"tag": ["politics"]}}, "kalshi": {}}')
+    result = CliRunner().invoke(app, [
+        "record-market", "--venue", "polymarket", "--out", str(tmp_path), "--recorder", "the-recorder",
+        "--selection", str(selection), "--end-utc", "2026-12-23T10:00:00Z",
+    ])
+
+    assert result.exit_code == (0 if complete else 1), result.output
+    assert calls == [(("tag", "event", "market"), {
+        "venue": "polymarket",
+        "url": "wss://ws-subscriptions-clob.polymarket.com/ws/market",
+        "out": tmp_path,
+        "settings": {"include": {"tag": ["politics"]}},
+        "command": ["the-recorder"],
+        "auth": None,
+        "end": datetime(2026, 12, 23, 10, tzinfo=timezone.utc),
+    })]
+
+
+@pytest.mark.parametrize(
+    "option,value,problem",
+    [
+        ("--end-utc", "2026-12-23T10:00:00", "needs a time zone"),
+        ("--selection", '{"kalshi": {"include": {"tag": ["politics"]}}}', "unknown selection entry 'tag'"),
+        ("--selection", '{"kalshy": {}}', "unknown selection entry 'kalshy'"),
+        ("--venue", "kalshi", "requires --header-provider"),
+    ],
+)
+def test_record_market_refuses_wrong_input_before_any_request(monkeypatch, tmp_path, option, value, problem):
+    monkeypatch.setenv("COLUMNS", "200")
+    monkeypatch.setattr("pmkt._http.HttpClient._request", lambda *_, **__: pytest.fail("no request expected"))
+    if option == "--selection":
+        path = tmp_path / "selection.json"
+        path.write_text(value)
+        value = str(path)
+    provider = [] if option == "--venue" else ["--header-provider", "test_cli:_NoLogin"]
+    result = CliRunner().invoke(app, ["record-market", "--venue", "kalshi", "--out", str(tmp_path), *provider, option, value])
+    assert result.exit_code != 0
+    # GitHub's runners get coloured output.
+    output = re.sub(r"\x1b\[[0-9;]*m", "", result.output)
+    assert problem in " ".join(output.split())
+
+
+class _NoLogin:
+    def headers_for_get(self, path):
+        raise AssertionError("no login expected")
 
 
 def test_public_cli_help_is_available() -> None:

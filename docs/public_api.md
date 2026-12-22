@@ -754,6 +754,10 @@ The public async clients are `pmkt.exchanges.polymarket.AsyncGammaClient`,
 - `markets_raw_page(...)` returns raw market dictionaries.
 - `markets_keyset_page(...)`, `markets_keyset_raw_page(...)`, and
   `iter_markets_keyset(...)` expose the existing keyset endpoint behavior.
+- `iter_events_keyset(...)` yields raw event dictionaries with their tags and
+  markets. It is the only way to every open event, because Gamma rejects
+  `/events` offsets above 2,000. It can be limited to event IDs, event slugs or
+  one tag slug.
 
 One page method call has page grain; one iterator item has market or event
 grain. Offset methods accept `limit` from 1 through 1000. Keyset methods accept

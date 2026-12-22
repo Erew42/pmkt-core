@@ -54,7 +54,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: python -m pip install -e ".[test]"
+      - run: cargo build --manifest-path crates/pmkt-capture-record/Cargo.toml --locked
       - run: python -m pytest -q --durations=10
+        env:
+          PMKT_CAPTURE_RECORD: ${{ github.workspace }}/crates/pmkt-capture-record/target/debug/pmkt-capture-record
 
   catalog-compatibility:
     runs-on: windows-latest
