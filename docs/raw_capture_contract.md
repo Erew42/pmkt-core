@@ -297,6 +297,20 @@ and remains usable if the disk rejects the final status write. A process crash
 can discard queued observations, so their exact count may be unavailable.
 Readers should inspect the session once its writer has stopped.
 
+The Rust program [`pmkt-capture-record`](../crates/pmkt-capture-record/README.md)
+writes the same managed layout for many connections of one venue. `shard_id` is
+the connection's number as text. It records the `subscription` messages it
+sends instead of `connecting` and `connected` events, and it stores heartbeats
+as received (`app_ping`, `app_pong`, `ws_ping`, `ws_pong`, `ws_close`). Every
+ended socket leaves a local `disconnected` event whose payload is the reason. A Kalshi
+sequence gap is stored as `seq_gap` just before it. It has no `queue_gap`,
+because it stops reading instead of dropping messages. `PROVENANCE.json` holds
+the caller's `settings`. `FINAL.json` adds `reason`: the caller's stop reason,
+`signal`, `control_closed`, `unreadable_command`, `low_disk_space`,
+`storage_error`, `writer_stopped` or `internal_error`. `partial` is false when
+every received message is in a sealed chunk and no error occurred. A stop for
+low disk space can therefore be complete.
+
 `pmkt.streaming.RawCaptureReplay(session)` is a single-pass iterator over
 sealed `RawFrame` values, `ChunkGap` values, and `ReplayGap` diagnostics. It
 feeds original received bytes to the live `ShardFeed` kernel in receipt order,
