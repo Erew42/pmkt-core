@@ -183,6 +183,23 @@ def test_kalshi_market_joins_a_running_subscription(tmp_path):
     assert _usable(tmp_path) == ["", "", "a", "ab", "ab", "ab", "abc", "abc", "abc", "abc"]
 
 
+def test_replay_rejects_added_kalshi_markets_on_another_price_basis(tmp_path):
+    venue = "kalshi"
+    writer = ChunkWriter(tmp_path, "id", venue, "k")
+    _seed(writer, venue)
+    update = _update("add_markets", "c")
+    update["params"]["use_yes_price"] = False
+    _record(
+        writer, _ack(19), snapshot(venue, "a", 1), snapshot(venue, "b", 2), update,
+        {"type": "ok", "id": 20, "sid": 7, "seq": 3, "msg": {"market_tickers": ["a", "b", "c"]}},
+        snapshot(venue, "c", 4),
+    )
+    writer.seal()
+    replay = RawCaptureReplay(tmp_path)
+    assert ReplayGap("unsupported_kalshi_price_mode", "0") in list(replay)
+    assert [replay.book("0", i) for i in "abc"] == [None, None, None]
+
+
 def test_replay_rejects_a_market_removed_from_a_running_subscription(tmp_path):
     writer = ChunkWriter(tmp_path, "id", "kalshi", "k")
     _seed(writer, "kalshi")

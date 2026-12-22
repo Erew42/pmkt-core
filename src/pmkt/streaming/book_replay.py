@@ -232,7 +232,10 @@ class RawCaptureReplay:
                             f"{self.session}: unsupported subscription update {params.get('action')!r}"
                         )
                     self._add_instruments(shard, params.get("market_tickers"))
-                    return None
+                    if params.get("use_yes_price", True) is True:
+                        return None
+                    shard.disconnect("unsupported_kalshi_price_mode")
+                    return "unsupported_kalshi_price_mode"
                 command_id = data.get("id")
                 channels = _field(params, "channels", list, self.session)
                 if "orderbook_delta" not in channels:
