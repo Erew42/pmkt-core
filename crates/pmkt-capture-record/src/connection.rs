@@ -10,12 +10,14 @@ use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
+use tokio::io::BufReader;
+use tokio::net::TcpStream;
 use tokio::time::{MissedTickBehavior, sleep, timeout};
-use tokio_tungstenite::connect_async_with_config;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::handshake::client::Request;
 use tokio_tungstenite::tungstenite::http::{HeaderName, HeaderValue};
 use tokio_tungstenite::tungstenite::{Message, protocol::WebSocketConfig};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, client_async_tls_with_config};
 
 /// Limit for a login, a handshake and a send.
 const PATIENCE: Duration = Duration::from_secs(15);
@@ -26,6 +28,11 @@ const LONGEST_WAIT: u64 = 30;
 /// A connection that lasted this long starts over with the shortest wait.
 const STABLE: Duration = Duration::from_secs(60);
 const LARGEST_MESSAGE: usize = 16 << 20;
+/// Taken from the system at once. The TLS library alone asks for 4 KB each time.
+const SYSTEM_READ: usize = 64 << 10;
+/// The WebSocket library clears this much memory before every read, and most
+/// reads return one small message.
+const MESSAGE_READ: usize = 4 << 10;
 /// Lateness is measured on one message in this many.
 const LAG_SAMPLE: u64 = 64;
 
@@ -146,12 +153,7 @@ impl Connection {
         let mut loading = Some(context.loading.acquire().await?);
         self.state.set(State::Connecting);
         let request = self.request(context).await?;
-        let config = WebSocketConfig::default()
-            .read_buffer_size(32 << 10)
-            .max_message_size(Some(LARGEST_MESSAGE))
-            .max_frame_size(Some(LARGEST_MESSAGE));
-        let connecting = connect_async_with_config(request, Some(config), true);
-        let (mut socket, _) = (timeout(PATIENCE, connecting).await)
+        let mut socket = (timeout(PATIENCE, connect(request)).await)
             .context("connecting took too long")?
             .context("cannot connect")?;
 
@@ -272,6 +274,22 @@ impl Connection {
         }
         Ok(request)
     }
+}
+
+async fn connect(
+    request: Request,
+) -> Result<WebSocketStream<MaybeTlsStream<BufReader<TcpStream>>>> {
+    let host = request.uri().host().context("the address has no host")?;
+    let port = request.uri().port_u16().unwrap_or(443);
+    let stream = TcpStream::connect((host, port)).await?;
+    stream.set_nodelay(true)?;
+    let stream = BufReader::with_capacity(SYSTEM_READ, stream);
+    let config = WebSocketConfig::default()
+        .read_buffer_size(MESSAGE_READ)
+        .max_message_size(Some(LARGEST_MESSAGE))
+        .max_frame_size(Some(LARGEST_MESSAGE));
+    let (socket, _) = client_async_tls_with_config(request, stream, Some(config), None).await?;
+    Ok(socket)
 }
 
 fn add_login(request: &mut Request, headers: HashMap<String, String>) -> Result<()> {
