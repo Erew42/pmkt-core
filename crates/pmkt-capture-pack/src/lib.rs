@@ -8,7 +8,6 @@ use serde::Serialize;
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
 
-const MAGIC_V1: &[u8; 8] = b"PMKTPK\0\x01";
 const MAGIC: &[u8; 8] = b"PMKTPK\0\x02";
 const MAX_ID: usize = 256;
 const YEAR_10000_MS: u64 = 253_402_300_800_000;
@@ -1128,7 +1127,6 @@ fn read_length(r: &mut impl Read) -> Result<usize> {
 /// validates the version. Read to EOF to validate the final block and trailer.
 pub struct ChunkReader<R> {
     input: R,
-    v1: bool,
     utc: Vec<u8>,
     state: State,
     columns: Columns,
@@ -1144,11 +1142,9 @@ impl<R: Read> ChunkReader<R> {
     pub fn new(mut input: R) -> Result<Self> {
         let mut magic = [0; 8];
         input.read_exact(&mut magic)?;
-        let v1 = &magic == MAGIC_V1;
-        ensure!(v1 || &magic == MAGIC, "unknown compact capture version");
+        ensure!(&magic == MAGIC, "unknown compact capture version");
         Ok(Self {
             input,
-            v1,
             utc: Vec::new(),
             state: State::default(),
             columns: Default::default(),
@@ -1206,30 +1202,17 @@ impl<R: Read> ChunkReader<R> {
         let meta = &mut c[META];
         let venue = meta.field()?;
         let recording_id = meta.field()?;
-        let legacy_utc = self.v1.then(|| meta.field()).transpose()?;
         let frame_type = meta.field()?;
         let direction = meta.field()?;
         let generation = meta.get()?;
         s.sequence = meta.delta(s.sequence)?;
         let tag = meta.byte()?;
-        ensure!(
-            tag <= 2 || (!self.v1 && tag == 3),
-            "invalid observation type"
-        );
+        ensure!(tag <= 3, "invalid observation type");
         let shard = (tag == 2).then(|| meta.field()).transpose()?;
-        // v1 stored a literal UTC string for every observation and only
-        // advanced the wall column for managed observations.
-        if !self.v1 || tag != 0 {
-            s.wall = c[WALL].delta(s.wall)?;
-        }
+        s.wall = c[WALL].delta(s.wall)?;
         let text = |range: std::ops::Range<usize>| std::str::from_utf8(&c[META].data[range]);
-        let received_utc = match legacy_utc {
-            Some(range) => text(range)?,
-            None => {
-                receipt_utc(&mut self.utc, s.wall, tag == 0);
-                std::str::from_utf8(&self.utc)?
-            }
-        };
+        receipt_utc(&mut self.utc, s.wall, tag == 0);
+        let received_utc = std::str::from_utf8(&self.utc)?;
         let managed = if matches!(tag, 1 | 2) {
             Some(Managed {
                 shard_id: shard.map(text).transpose()?,

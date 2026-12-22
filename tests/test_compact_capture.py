@@ -1,8 +1,6 @@
 """Cross-format contract checks for default compact and explicit gzip capture."""
 
-import base64
 import gzip
-import io
 import json
 from datetime import datetime, timezone
 from pathlib import Path
@@ -104,24 +102,3 @@ def test_compact_writer_defers_calendar_formatting_until_seal(tmp_path, monkeypa
     ]
     assert frames[1].recv_ts_ns == 1_709_164_800_000_000_001
     assert not hasattr(frames[2], "recv_ts_ns")
-
-
-def test_v1_chunk_with_both_clock_layouts_still_reads():
-    from pmkt import _native
-
-    # Produced by the v1 writer at f24e0e9 with two synthetic observations.
-    data = base64.b64decode(
-        "UE1LVFBLAAECAAAADwAAACi1L/0kAhEAAAAAAaEt+gIAAAAPAAAAKLUv/SQCEQAAGAItVhA6eQAAAFwAAAAo"
-        "tS/9JHl9AgDUAwZrYWxzaGkDcnVuGTIwMjYtMDItMDFUMDA6KwR0ZXh0CHJlY2VpdmVkAQIAIzE5NzAtMDEu"
-        "MDEyMwICczEGAEPQgbsw4HxWtil3tXVjCSgCTwIAAAAPAAAAKLUv/SQCEQAABATTlwA+CAAAABUAAAAotS/9"
-        "JAhBAABQT05HUE9OR9aNsdsAAAAADQAAACi1L/0kAAEAAJnp2FEAAAAADQAAACi1L/0kAAEAAJnp2FEAAAAA"
-        "DQAAACi1L/0kAAEAAJnp2FEAAAAADQAAACi1L/0kAAEAAJnp2FEAAAAADQAAACi1L/0kAAEAAJnp2FEAAAAA"
-        "DQAAACi1L/0kAAEAAJnp2FEAAAAADQAAACi1L/0kAAEAAJnp2FEAAAAADQAAACi1L/0kAAEAAJnp2FEAAAAA"
-        "DQAAACi1L/0kAAEAAJnp2FEAAAAADQAAACi1L/0kAAEAAJnp2FEAAAAADQAAACi1L/0kAAEAAJnp2FECAAAA"
-        "DwAAACi1L/0kAhEAAPYBX0nGLQAAAAA="
-    )
-    first, second = [json.loads(row) for row in _native.PackedReader(io.BytesIO(data))]
-    assert first["received_utc"] == "2026-02-01T00:00:00+00:00"
-    assert "recv_ts_ns" not in first
-    assert second["received_utc"] == "1970-01-01T00:00:00.000000123+00:00"
-    assert (second["shard_id"], second["recv_ts_ns"]) == ("s1", 123)

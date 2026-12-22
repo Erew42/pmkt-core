@@ -133,8 +133,7 @@ independent monotonic deltas. It formats the first and last observations when
 sealing the manifest. Replay reconstructs the original UTC spelling per frame.
 Local observations retain the previous ISO microsecond precision and omit zero
 fractions. Explicitly supplied times retain all nine fractional digits, including
-zeros. Clock steps backward are preserved. Readers also accept version 1 chunks
-with literal UTC strings. Upgrade compact readers before enabling version 2.
+zeros. Clock steps backward are preserved.
 
 Explicit gzip levels 1 through 9 select the original JSONL format. Level 6 matches
 the previous default. These chunks use ASCII escaping, compact separators,
@@ -166,7 +165,7 @@ do not treat it as a sealed chunk. A crashed `.part` may lack its final block or
 
 The following fields appear in chunk manifests.
 
-- `encoding` in new manifests is `pmktpack.v2` or `jsonl.gz`. Earlier compact manifests use `pmktpack.v1` and older gzip manifests may omit this field.
+- `encoding` in new manifests is `pmktpack.v2` or `jsonl.gz`. Older gzip manifests may omit this field.
 - `schema`: `<venue>.public_raw_chunk.v1`; `venue`, `instance`, `recording_id`,
   `filename`, `sha256`, `md5`, `size_bytes` (hashes/sizes of compressed bytes).
 - `frame_count`, `first_frame_seq`, `last_frame_seq`, sorted

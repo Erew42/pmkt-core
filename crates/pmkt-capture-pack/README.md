@@ -34,9 +34,6 @@ payload verbatim. This is a byte codec and makes no decision about book validity
   fraction. Supplied timestamps use nine digits. Tags 1 and 2 also expose
   `recv_ts_ns` with a null or named shard respectively. Tag 3 carries a
   supplied clock without adding managed fields to an ordinary envelope.
-* The reader also accepts version 1 (`PMKTPK 00 01`), which stored UTC strings
-  in metadata and advanced the wall column only on managed frames. The first
-  eight bytes distinguish versions. Readers predating version 2 need an upgrade.
 * The writer flushes at 8 MiB of column data plus at most the last frame.
   Payloads are limited to 32 MiB to accommodate the recorder's 16 MiB binary
   messages after base64. Individual metadata strings are limited to 64 KiB.
