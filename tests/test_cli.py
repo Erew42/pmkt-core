@@ -101,7 +101,9 @@ def test_record_market_refuses_wrong_input_before_any_request(monkeypatch, tmp_p
     provider = [] if option == "--venue" else ["--header-provider", "test_cli:_NoLogin"]
     result = CliRunner().invoke(app, ["record-market", "--venue", "kalshi", "--out", str(tmp_path), *provider, option, value])
     assert result.exit_code != 0
-    assert problem in " ".join(result.output.split())
+    # GitHub's runners get coloured output.
+    output = re.sub(r"\x1b\[[0-9;]*m", "", result.output)
+    assert problem in " ".join(output.split())
 
 
 class _NoLogin:
