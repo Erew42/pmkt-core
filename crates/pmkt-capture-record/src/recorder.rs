@@ -47,7 +47,9 @@ pub struct Tuning {
     pub stop_ms: u64,
     /// Default: 25 s for Polymarket, 60 s for Kalshi.
     pub silence_ms: Option<u64>,
-    /// Loading ends when no missing book arrived for this long.
+    /// Loading ends when no missing book arrived for this long. Closed markets never
+    /// get one, and only a few connections load at a time, so it delays the others.
+    /// Between the books of 41 Polymarket connections it was at most 0.3 s.
     pub book_wait_ms: u64,
     /// Polymarket tokens per subscription message.
     pub part_size: usize,
@@ -63,7 +65,7 @@ impl Default for Tuning {
             status_ms: 5_000,
             stop_ms: 30_000,
             silence_ms: None,
-            book_wait_ms: 5_000,
+            book_wait_ms: 1_000,
             part_size: 500,
         }
     }

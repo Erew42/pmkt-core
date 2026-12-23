@@ -6,6 +6,7 @@ import sys
 import time
 from collections import Counter
 from datetime import datetime, time as clock_time, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 import pytest_asyncio
@@ -61,9 +62,12 @@ class Listing:
         self.full_listings = 0
         self.lookups = []
         self.problem = None
+        self.answers = asyncio.Event()
+        self.answers.set()
 
     async def listed(self):
         self.full_listings += 1
+        await self.answers.wait()
         if self.problem:
             raise self.problem
         for item in list(self.markets):
@@ -176,7 +180,7 @@ async def test_markets_are_spread_over_connections(start, monkeypatch):
          "markets": ["b-yes", "b-no", "d-yes", "d-no"]},
     ]
     first = json.loads((recording.session / "commands").read_text().splitlines()[0])
-    assert first["settings"] == {"selection": {"exclude": {"market": ["e"]}}}
+    assert first["settings"] == {"exclude": {"market": ["e"]}}
     assert first["session"] == str(recording.session)
 
 
@@ -245,6 +249,18 @@ async def test_planned_markets_join_shortly_before_they_open(start, monkeypatch)
     await live(recording)
     await until(lambda: status(recording)["planned_markets"] == 1)
     assert status(recording)["markets"] == 2
+
+
+async def test_planned_markets_do_not_wait_for_the_full_listing(start, monkeypatch):
+    monkeypatch.setattr(market_recorder, "STEP_S", 0.5)
+    monkeypatch.setattr(market_recorder, "LEAD_S", 10)
+    source = Listing(market("a"), market("soon", opens_at=time.time() + 10.2))
+    recording = await start(source)
+    source.answers.clear()
+    await live(recording)
+    await until(lambda: "soon-no" in recorded(recording))
+    await until(lambda: source.full_listings == 2)
+    source.answers.set()
 
 
 async def test_a_recording_can_start_with_planned_markets_only(start):
@@ -353,6 +369,18 @@ async def test_the_status_file_shows_the_recorder_and_its_final_report(start):
     assert status(recording)["final"] == {"partial": False, "reason": "end_time"}
 
 
+async def test_closed_markets_are_not_reported_as_missing_books(start):
+    source = Listing(market("a"), market("closed"))
+    recording = await start(source)
+    del source.markets[1]
+    source.markets.append(market("new"))
+    await live(recording)
+    await until(lambda: "new-no" in recorded(recording))
+    await say(recording, event="missing_books", connection=0, markets=["a-no", "closed-no", "new-no"])
+    await live(recording)
+    await until(lambda: status(recording)["missing_books"] == {"0": ["a-no", "new-no"]})
+
+
 async def test_a_hanging_recorder_is_killed(start, options, monkeypatch):
     monkeypatch.setattr(market_recorder, "STOP_S", 0.3)
     recording = await start(Listing(market("a")), command=[*options["command"], "--hang"])
@@ -383,6 +411,7 @@ def switches(monkeypatch):
     """
     times = [datetime.now(timezone.utc) + timedelta(seconds=2.4)]
     monkeypatch.setattr(market_recorder, "OVERLAP", timedelta(seconds=1.2))
+    monkeypatch.setattr(market_recorder, "CHECK", timedelta(seconds=0.05))
     monkeypatch.setattr(
         market_recorder, "_next_switch",
         lambda now, at: times.pop(0) if times else now + timedelta(days=1),
@@ -391,8 +420,16 @@ def switches(monkeypatch):
 
 def stopped(options):
     """For each recording, oldest first, whether it was told to stop."""
-    paths = sorted((options["out"] / "polymarket").glob("*/commands"))
-    return ['"stop"' in path.read_text().splitlines()[-1] for path in paths]
+    return ['"stop"' in path.read_text().splitlines()[-1] for path in commands_files(options)]
+
+
+def commands_files(options):
+    return sorted((options["out"] / "polymarket").glob("*/commands"))
+
+
+async def second_recording(options):
+    await until(lambda: len(commands_files(options)) == 2)
+    return SimpleNamespace(session=commands_files(options)[1].parent)
 
 
 @linux_only
@@ -401,12 +438,25 @@ async def test_a_new_recording_overlaps_the_old_one(options, switches):
     recording = asyncio.create_task(
         record_markets(source, end=datetime.now(timezone.utc) + timedelta(seconds=4), **options)
     )
-    folder = options["out"] / "polymarket"
-    await until(lambda: len(list(folder.glob("*/commands"))) == 2)
+    await live(await second_recording(options))
     assert stopped(options) == [False, False]
     await until(lambda: stopped(options) == [True, False])
     assert await recording is True
     assert stopped(options) == [True, True]
+
+
+@linux_only
+async def test_the_old_recording_goes_on_until_the_next_one_is_connected(options, switches):
+    recording = asyncio.create_task(record_markets(Listing(market("a")), **options))
+    new = await second_recording(options)
+    waiting = {"connection": 0, "state": "waiting", "generation": 3}
+    await say(new, event="status", connections=[waiting])
+    await asyncio.sleep(2 * market_recorder.OVERLAP.total_seconds())
+    assert stopped(options) == [False, False]
+    await live(new, generation=4)
+    await until(lambda: stopped(options) == [True, False])
+    os.kill(os.getpid(), signal.SIGTERM)
+    assert await recording is True
 
 
 @linux_only
@@ -418,6 +468,10 @@ async def test_the_old_recording_goes_on_until_the_next_one_can_start(options, s
     await until(lambda: source.full_listings == 3)
     assert stopped(options) == [False]
     source.problem = None
+    # It starts after the planned switch and still overlaps in full.
+    await live(await second_recording(options))
+    await asyncio.sleep(0.7 * market_recorder.OVERLAP.total_seconds())
+    assert stopped(options) == [False, False]
     await until(lambda: stopped(options) == [True, False])
     os.kill(os.getpid(), signal.SIGTERM)
     assert await recording is True

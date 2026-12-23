@@ -185,8 +185,8 @@ session directory names chronologically. There is no cross-session chain.
 
 ## Reading sealed chunks
 
-The standard-library-only `pmkt.streaming.raw_reader` reads existing sessions
-without installing the streaming extra. `list_session_chunks(session)` returns
+`pmkt.streaming.raw_reader` reads existing sessions without installing the
+streaming extra. `list_session_chunks(session)` returns
 `SessionChunks`: numerically ordered `SealedChunk` pairs (path and manifest dict)
 and an `incomplete` tuple of paths. Unpaired chunks, orphan manifests, `.part`
 and `.tmp` files are reported there and never decoded as sealed chunks. Other
@@ -300,16 +300,31 @@ Readers should inspect the session once its writer has stopped.
 The Rust program [`pmkt-capture-record`](../crates/pmkt-capture-record/README.md)
 writes the same managed layout for many connections of one venue. `shard_id` is
 the connection's number as text. It records the `subscription` messages it
-sends instead of `connecting` and `connected` events, and it stores heartbeats
-as received (`app_ping`, `app_pong`, `ws_ping`, `ws_pong`, `ws_close`). Every
-ended socket leaves a local `disconnected` event whose payload is the reason. A Kalshi
+sends instead of `connecting` and `connected` events. Together they are the
+list of recorded markets. It stores the heartbeats it sends (`app_ping`) and
+receives (`app_pong`, `ws_ping`, `ws_pong`) and the venue's close frame
+(`ws_close`, empty if the frame has no code). Every ended socket leaves a local
+`disconnected` event whose payload is the reason. A Kalshi
 sequence gap is stored as `seq_gap` just before it. It has no `queue_gap`,
-because it stops reading instead of dropping messages. `PROVENANCE.json` holds
-the caller's `settings`. `FINAL.json` adds `reason`: the caller's stop reason,
+because it stops reading instead of dropping messages. In `PROVENANCE.json`,
+`recorder` names the program, and `settings` holds the address, the `tuning`
+and the caller's own settings under `selection`. `FINAL.json` adds `reason`: the caller's stop reason,
 `signal`, `control_closed`, `unreadable_command`, `low_disk_space`,
 `storage_error`, `writer_stopped` or `internal_error`. `partial` is false when
-every received message is in a sealed chunk and no error occurred. A stop for
-low disk space can therefore be complete.
+every received message is in a sealed chunk and no error occurred. After a stop
+for low disk space the messages that arrived during the stop can be missing.
+`dropped_frames_total` counts them, and `partial` is then true.
+
+`pmkt record-market` controls that program. Three properties of its recordings
+matter for research:
+
+- For Polymarket, only connection 0 asks for `new_market`, `market_resolved` and
+  `best_bid_ask` messages. Other markets' resolutions are therefore not in the
+  recording. Closing times and results are in the venues' market data
+  afterwards. The best prices follow from the book.
+- A closed market stays subscribed until the next daily recording. After a
+  reconnect Polymarket sends no book for it.
+- Daily recordings overlap by at least 10 minutes and can both hold a message.
 
 `pmkt.streaming.RawCaptureReplay(session)` is a single-pass iterator over
 sealed `RawFrame` values, `ChunkGap` values, and `ReplayGap` diagnostics. It
@@ -317,7 +332,7 @@ feeds original received bytes to the live `ShardFeed` kernel in receipt order,
 with a book state per shard. A Polymarket array is ingested in element order
 before the iterator yields the frame. Call `replay.book(shard_id, instrument)`
 after a step for `(bids, asks)` as exact-decimal ladders, or `None` when a book
-is unavailable. Standalone captures use shard ID `"0"` and load instruments
+is unavailable or the recording has not subscribed to it yet. Standalone captures use shard ID `"0"` and load instruments
 from provenance or the observed subscription. For Kalshi, the replay uses the
 recorded book subscription command and requires its matching acknowledgement.
 Archives without a command ID emit `missing_kalshi_command_id` and retain the
@@ -331,6 +346,9 @@ The live kernel supports the YES price basis. An explicit different basis
 yields `unsupported_kalshi_price_mode` and leaves those books unavailable.
 
 Missing chunks, recorded losses and sequence errors clear existing book state.
+So does silence without a heartbeat, for 25 seconds on Polymarket and 60 on
+Kalshi. A recording whose provenance names a `recorder` is exempt, because that
+program ends silent sockets itself and records `disconnected`.
 A new generation requires new baselines and its own Kalshi acknowledgement.
 Within the same generation, replay can reuse an already verified matching
 acknowledgement to accept a fresh baseline after a gap. A corrupt chunk raises

@@ -109,8 +109,8 @@ installed version.
   (Linux). It starts the Rust program
   [`pmkt-capture-record`](crates/pmkt-capture-record/README.md), adds new markets
   about once a minute, reads the full market list again every three hours and starts
-  a new recording every day at 10:30 UTC. The new recording overlaps the old one by
-  10 minutes, and each can be read on its own.
+  a new recording every day at 10:30 UTC. The old recording ends once the new one is
+  connected and has run for at least 10 minutes. Each can be read on its own.
 
   ```bash
   cargo build --release --locked --manifest-path crates/pmkt-capture-record/Cargo.toml
@@ -130,7 +130,8 @@ installed version.
   `OUT/VENUE/YYYYmmddTHHMMSSZ/` holds a recording in the
   [managed layout](docs/raw_capture_contract.md). The file
   `YYYYmmddTHHMMSSZ.status.json` next to it is renewed every five seconds with
-  the connections, lateness, missing order books and the last problem.
+  the connections, lateness, the last problem and the open markets without an order
+  book.
 
   The selection file names what to include and exclude per venue. The levels are
   `category`, `series`, `event` and `market` for Kalshi, and `tag`, `event` and

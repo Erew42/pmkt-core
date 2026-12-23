@@ -513,7 +513,12 @@ fn refused_silent_and_closed_connections_are_replaced() {
         .filter(|f| f["frame_type"] == "disconnected")
         .map(|f| f["payload_raw"].as_str().unwrap())
         .collect();
-    assert_eq!(ends, ["closed by the venue: 1005 ", "silent for 0 s"]);
+    assert_eq!(
+        ends,
+        ["closed by the venue without a code", "silent for 0 s"]
+    );
+    let close = frames.iter().find(|f| f["frame_type"] == "ws_close");
+    assert_eq!(close.unwrap()["payload_raw"], "");
     assert_eq!(
         kinds(&frames, "0")[..6],
         [
