@@ -269,6 +269,17 @@ async def test_each_new_socket_of_the_announcing_connection_renews_the_listing(s
     assert source.full_listings == 3
 
 
+async def test_the_listing_is_read_again_without_an_announcement(start, monkeypatch):
+    monkeypatch.setattr(market_recorder, "LIST_AGAIN_S", 0.5)
+    source = Listing(market("a"))
+    recording = await start(source)
+    source.markets.append(market("b"))
+    await steps()
+    assert "b-yes" not in recorded(recording)
+    await until(lambda: "b-yes" in recorded(recording))
+    assert source.full_listings == 2
+
+
 async def test_the_recording_goes_on_while_the_listing_fails(start):
     source = Listing(market("a"))
     recording = await start(source)

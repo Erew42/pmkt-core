@@ -41,6 +41,9 @@ STEP_S = 60.0
 LEAD_S = 2 * STEP_S
 # A new market can take a while to appear in the listing.
 LOOKUPS = 10
+# Kalshi announces its 15-minute markets a month ahead and lists a day of them only
+# some hours before that day begins, so no announcement leads to them.
+LIST_AGAIN_S = 3 * 3600.0
 # A new recording overlaps the old one by this much.
 OVERLAP = timedelta(minutes=10)
 # After Kalshi's weekly maintenance (Thursday 3:00 to 5:00 in New York), before most sports.
@@ -98,6 +101,7 @@ class MarketRecording:
         # Which socket of the announcing connection is live, and which one the last
         # full listing belongs to. Announcements before it was live can be missing.
         self._socket = self._listed_socket = 0
+        self._listed_at = time.monotonic()
         self._recorder: dict[str, Any] = {}
         self._missing_books: dict[int, list[str]] = {}
         self._problem: str | None = None
@@ -223,9 +227,10 @@ class MarketRecording:
             await self._open_ready()
 
     async def _find_new(self) -> None:
-        if (socket := self._socket) != self._listed_socket:
+        socket, now = self._socket, time.monotonic()
+        if socket != self._listed_socket or now - self._listed_at >= LIST_AGAIN_S:
             await self._select(self._source.listed())
-            self._listed_socket = socket
+            self._listed_socket, self._listed_at = socket, now
         waiting = dict(self._announced)
         events = sorted({event for event, _ in waiting.values()})
         for first in range(0, len(events), LOOKUP_SIZE):
