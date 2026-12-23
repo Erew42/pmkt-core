@@ -75,7 +75,7 @@ def test_every_recorded_envelope_has_identical_bytes(
     monkeypatch.setattr(
         rr.time, "monotonic_ns", lambda: current["received_monotonic_ns"]
     )
-    writer = rr.ChunkWriter(tmp_path, current["recording_id"], venue, f"{venue}_00")
+    writer = rr.ChunkWriter(tmp_path, current["recording_id"], venue, f"{venue}_00", gzip_level=6)
     writer.seq = current["local_frame_seq"] - 1
     expected = []
     for current in rows:
@@ -140,7 +140,7 @@ def test_all_frame_types_and_escaped_strings_have_identical_bytes(
     )
     monkeypatch.setattr(rr, "utc", lambda: received_utc)
     monkeypatch.setattr(rr.time, "monotonic_ns", lambda: received_monotonic_ns)
-    writer = rr.ChunkWriter(tmp_path, 'rec"\\é😀\n', venue, f"{venue}_00")
+    writer = rr.ChunkWriter(tmp_path, 'rec"\\é😀\n', venue, f"{venue}_00", gzip_level=6)
     writer.seq = 2**63 - 2
     first = writer.seq + 1
     kinds = [
@@ -221,7 +221,7 @@ def test_utc_zero_microseconds_and_calendar_boundaries_keep_isoformat_bytes(
 
     monkeypatch.setattr(rr, "datetime", Clock)
     monkeypatch.setattr(rr.time, "monotonic_ns", lambda: 123)
-    writer = rr.ChunkWriter(tmp_path, "rec", "polymarket", "polymarket_00")
+    writer = rr.ChunkWriter(tmp_path, "rec", "polymarket", "polymarket_00", gzip_level=6)
     expected = []
     for current in moments:
         assert rr.utc() == current.isoformat()
@@ -235,7 +235,7 @@ def test_utc_zero_microseconds_and_calendar_boundaries_keep_isoformat_bytes(
 
 
 def test_write_does_not_call_json_dumps_after_prefix_is_built(tmp_path, monkeypatch):
-    writer = rr.ChunkWriter(tmp_path, "rec", "polymarket", "polymarket_00")
+    writer = rr.ChunkWriter(tmp_path, "rec", "polymarket", "polymarket_00", gzip_level=6)
 
     def unexpected_dump(*args, **kwargs):
         pytest.fail("per-frame envelope used json.dumps")
@@ -250,7 +250,7 @@ def test_write_does_not_call_json_dumps_after_prefix_is_built(tmp_path, monkeypa
 def test_paused_write_does_not_read_clocks_or_advance_bookkeeping(
     tmp_path, monkeypatch
 ):
-    writer = rr.ChunkWriter(tmp_path, "rec", "polymarket", "polymarket_00")
+    writer = rr.ChunkWriter(tmp_path, "rec", "polymarket", "polymarket_00", gzip_level=6)
     writer.write("text", "first", 1)
     before = (
         writer.seq,

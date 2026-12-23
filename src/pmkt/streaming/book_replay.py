@@ -47,7 +47,8 @@ class ReplayGap:
 
 @dataclass
 class _Shard:
-    instruments: list[str] = field(default_factory=list)
+    # In the order of their subscription.
+    instruments: dict[str, None] = field(default_factory=dict)
     generation: int = -1
     kernel_generation: int = -1
     now_ns: int = 0
@@ -110,6 +111,8 @@ class RawCaptureReplay:
         self._venue: _Venue
         self._legacy = False
         self._managed = False
+        # pmkt-capture-record ends a silent socket itself and records that.
+        self._judges_silence = True
         self._started = False
         self._now_ns: int = 0
 
@@ -120,6 +123,7 @@ class RawCaptureReplay:
             shard is None
             or shard.feed is None
             or not shard.subscribed
+            or instrument not in shard.instruments
             or instrument in shard.in_flight_requests
         ):
             return None
@@ -161,7 +165,7 @@ class RawCaptureReplay:
             recording_id = _field(data, "run_id", str, legacy)
             subscriptions = _field(data, "shards", dict, legacy)
             self._shards.update({
-                shard_id: _Shard(_instruments(ids, legacy), liveness_ns=_MAX_NS, snapshot_ns=_MAX_NS)
+                shard_id: _Shard(dict.fromkeys(_instruments(ids, legacy)), liveness_ns=_MAX_NS, snapshot_ns=_MAX_NS)
                 for shard_id, ids in subscriptions.items()
             })
             yield from _legacy_frames(root, self._venue, recording_id)
@@ -174,11 +178,12 @@ class RawCaptureReplay:
             if path.is_file():
                 provenance = _object(path)
                 self._managed = provenance.get("capture_format") == _MANAGED_CAPTURE_FORMAT
+                self._judges_silence = "recorder" not in provenance
                 for key in ("venue", "recording_id"):
                     if key in provenance and provenance[key] != first[key]:
                         raise RawCaptureError(f"{path}: {key} mismatch")
                 if "instruments" in provenance:
-                    self._shards["0"] = _Shard(_instruments(provenance["instruments"], path))
+                    self._shards["0"] = _Shard(dict.fromkeys(_instruments(provenance["instruments"], path)))
             saw_managed = self._managed
             for item in _read_session_chunks(discovery.chunks, verify=True):
                 if isinstance(item, ManagedRawFrame):
@@ -209,7 +214,7 @@ class RawCaptureReplay:
     def _subscribe(self, shard: _Shard, frame: RawFrame) -> str | None:
         data = self._payload(frame.payload_raw)
         if frame.frame_type in {"connecting", "connected"}:
-            self._set_instruments(shard, data.get("instruments"))
+            self._add_instruments(shard, data.get("instruments"))
             liveness_ns = _field(data, "liveness_ns", int, self.session)
             snapshot_ns = _field(data, "snapshot_ns", int, self.session)
             if not liveness_ns or not snapshot_ns or (shard.feed is not None and (
@@ -220,17 +225,29 @@ class RawCaptureReplay:
             if frame.frame_type == "connecting":
                 return None
         elif self._venue == "polymarket":
-            self._set_instruments(shard, data.get("assets_ids"))
+            self._add_instruments(shard, data.get("assets_ids"))
+            if shard.subscribed and data.get("operation") == "subscribe":
+                return None
         if self._venue == "kalshi":
             if frame.frame_type == "subscription":
                 params = _field(data, "params", dict, self.session)
+                if data.get("cmd") == "update_subscription":
+                    if params.get("action") != "add_markets":
+                        raise RawCaptureError(
+                            f"{self.session}: unsupported subscription update {params.get('action')!r}"
+                        )
+                    self._add_instruments(shard, params.get("market_tickers"))
+                    if params.get("use_yes_price", True) is True:
+                        return None
+                    shard.disconnect("unsupported_kalshi_price_mode")
+                    return "unsupported_kalshi_price_mode"
                 command_id = data.get("id")
                 channels = _field(params, "channels", list, self.session)
                 if "orderbook_delta" not in channels:
                     if command_id is not None:
                         shard.other_channels[_command_id(command_id, self.session)] = channels
                     return None
-                self._set_instruments(shard, params.get("market_tickers"))
+                self._add_instruments(shard, params.get("market_tickers"))
                 use_yes_price = params.get("use_yes_price", True)
             else:
                 command_id = data.get("command_id")
@@ -247,11 +264,13 @@ class RawCaptureReplay:
         shard.invalidate("subscription_changed")
         return None
 
-    def _set_instruments(self, shard: _Shard, value: object) -> None:
-        instruments = _instruments(value, self.session)
-        if shard.instruments and set(shard.instruments) != set(instruments):
-            raise RawCaptureError(f"{self.session}: shard subscription instruments changed")
-        shard.instruments = instruments
+    def _add_instruments(self, shard: _Shard, value: object) -> None:
+        """Follow a growing market list. A market missing after a reconnect gets no new baseline."""
+        added = [item for item in _instruments(value, self.session) if item not in shard.instruments]
+        if added:
+            shard.instruments.update(dict.fromkeys(added))
+            if shard.feed is not None:
+                shard.feed.add_instruments(added)
 
     def _apply(self, frame: RawFrame) -> ReplayGap | None:
         shard_id = frame.shard_id if isinstance(frame, ManagedRawFrame) else "0"
@@ -263,7 +282,7 @@ class RawCaptureReplay:
         if shard is None:
             if self._legacy:
                 raise RawCaptureError(f"{self.session}: unknown legacy shard {shard_id!r}")
-            shard = self._shards[shard_id] = _Shard()
+            shard = self._shards[shard_id] = _Shard(liveness_ns=None if self._judges_silence else _MAX_NS)
         generation, now = frame.connection_generation, frame.received_monotonic_ns
         if generation < shard.generation:
             return self._gap("stale_generation", shard_id)
@@ -334,7 +353,7 @@ class RawCaptureReplay:
         if shard.feed is None:
             liveness_ns = shard.liveness_ns or (25 if self._venue == "polymarket" else 60) * 10**9
             shard.feed = _native.ShardFeed(
-                self._venue, shard_id, shard.instruments, liveness_ns=liveness_ns,
+                self._venue, shard_id, list(shard.instruments), liveness_ns=liveness_ns,
                 snapshot_ns=shard.snapshot_ns, polymarket_socket_liveness=managed and self._venue == "polymarket",
             )
         # A recorded loss can require another kernel epoch in the same socket

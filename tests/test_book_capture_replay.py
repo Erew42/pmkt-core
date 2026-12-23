@@ -48,7 +48,7 @@ def test_python_inspector_exit_statuses_and_replay_invalidation(tmp_path, monkey
         pytest.fail("the inspector should only use the Python verifier")
 
     monkeypatch.setattr(_native, "inspect_raw_capture", native_called, raising=False)
-    writer = ChunkWriter(tmp_path, "id", "polymarket", "p")
+    writer = ChunkWriter(tmp_path, "id", "polymarket", "p", gzip_level=6)
     _seed(writer, "polymarket")
     writer.write("text", json.dumps(snapshot("polymarket")), 1)
     writer.seal()
@@ -141,6 +141,118 @@ def test_kalshi_requires_the_recorded_ack_and_recovers_after_sequence_break(tmp_
     replay = RawCaptureReplay(tmp_path)
     books = [replay.book("0", "a") for item in replay if getattr(item, "frame_type", None) == "text"]
     assert [book is not None for book in books] == [False, False, False, False, True, False, False, True]
+
+
+def _record(writer, *messages, generation=1):
+    for message in messages:
+        sent = "cmd" in message or "assets_ids" in message
+        writer.write("subscription" if sent else "text", json.dumps(message), generation, "sent" if sent else "received")
+
+
+def _usable(session):
+    """Usable books after every step, also asked for before they join. Any gap fails the test."""
+    replay, steps = RawCaptureReplay(session), []
+    for item in replay:
+        assert not isinstance(item, ReplayGap), item
+        steps.append("".join(i for i in "abc" if replay.book("0", i) is not None))
+    return steps
+
+
+def _update(action, *tickers, command=20, sid=7):
+    return {"id": command, "cmd": "update_subscription",
+            "params": {"sids": [sid], "market_tickers": list(tickers), "action": action}}
+
+
+def test_kalshi_market_joins_a_running_subscription(tmp_path):
+    venue = "kalshi"
+    writer = ChunkWriter(tmp_path, "id", venue, "k")
+    _seed(writer, venue)
+    _record(
+        writer, _ack(19), snapshot(venue, "a", 1), snapshot(venue, "b", 2),
+        _update("add_markets", "c"),
+        {"type": "ok", "id": 20, "sid": 7, "seq": 3, "msg": {"market_tickers": ["a", "b", "c"]}},
+        snapshot(venue, "c", 4),
+        _update("add_markets", "c", command=21, sid=8),
+        {"type": "ok", "id": 21, "sid": 8, "seq": 1, "msg": {"market_tickers": ["a", "b", "c"]}},
+        delta(venue, "a", 5),
+    )
+    writer.seal()
+    assert _usable(tmp_path) == ["", "", "a", "ab", "ab", "ab", "abc", "abc", "abc", "abc"]
+
+
+def test_replay_rejects_added_kalshi_markets_on_another_price_basis(tmp_path):
+    venue = "kalshi"
+    writer = ChunkWriter(tmp_path, "id", venue, "k")
+    _seed(writer, venue)
+    update = _update("add_markets", "c")
+    update["params"]["use_yes_price"] = False
+    _record(
+        writer, _ack(19), snapshot(venue, "a", 1), snapshot(venue, "b", 2), update,
+        {"type": "ok", "id": 20, "sid": 7, "seq": 3, "msg": {"market_tickers": ["a", "b", "c"]}},
+        snapshot(venue, "c", 4),
+    )
+    writer.seal()
+    replay = RawCaptureReplay(tmp_path)
+    assert ReplayGap("unsupported_kalshi_price_mode", "0") in list(replay)
+    assert [replay.book("0", i) for i in "abc"] == [None, None, None]
+
+
+def test_replay_rejects_a_market_removed_from_a_running_subscription(tmp_path):
+    writer = ChunkWriter(tmp_path, "id", "kalshi", "k")
+    _seed(writer, "kalshi")
+    _record(writer, _ack(19), snapshot("kalshi"), _update("delete_markets", "a"))
+    writer.seal()
+    with pytest.raises(RawCaptureError, match="delete_markets"):
+        list(RawCaptureReplay(tmp_path))
+
+
+def test_polymarket_subscription_sent_in_parts_keeps_earlier_books(tmp_path):
+    venue = "polymarket"
+    writer = ChunkWriter(tmp_path, "id", venue, "p")
+    _record(
+        writer, {"type": "market", "assets_ids": ["a"]}, snapshot(venue, "a"),
+        {"operation": "subscribe", "assets_ids": ["b"]}, delta(venue, "a"), snapshot(venue, "b"),
+        {"operation": "subscribe", "assets_ids": ["c"]}, snapshot(venue, "c"),
+    )
+    writer.seal()
+    assert _usable(tmp_path) == ["", "a", "a", "a", "ab", "ab", "abc"]
+
+
+@pytest.mark.parametrize("recorder", [{}, {"recorder": "pmkt-capture-record 0.1.0"}])
+def test_only_the_rust_recorder_has_judged_silence_already(tmp_path, recorder):
+    venue = "polymarket"
+    (tmp_path / "PROVENANCE.json").write_text(json.dumps(
+        {"capture_format": "managed_book.v1", "venue": venue, "recording_id": "id", **recorder}
+    ))
+    writer = ChunkWriter(tmp_path, "id", venue, "managed_book")
+    # No PONG arrives, but the socket is alive.
+    messages = [{"type": "market", "assets_ids": ["a"]}, *[snapshot(venue, "a")] * 3]
+    for second, message in zip((0, 1, 20, 40), messages):
+        sent = "assets_ids" in message
+        writer.write(
+            "subscription" if sent else "text", json.dumps(message), 1, "sent" if sent else "received",
+            shard_id="0", recv_ts_ns=second * 10**9, recv_mono_ns=second * 10**9,
+        )
+    writer.seal()
+    replay = RawCaptureReplay(tmp_path)
+    usable = [replay.book("0", "a") is not None for item in replay if not isinstance(item, ReplayGap)]
+    assert usable == [False, True, True, bool(recorder)]
+
+
+@pytest.mark.parametrize("venue", ["polymarket", "kalshi"])
+def test_reconnect_with_a_new_market_list_starts_from_its_own_books(tmp_path, venue):
+    writer = ChunkWriter(tmp_path, "id", venue, "x")
+    _seed(writer, venue)
+    _record(writer, *([_ack(19)] if venue == "kalshi" else []), snapshot(venue, "a", 1), snapshot(venue, "b", 2))
+    if venue == "kalshi":
+        _record(writer, {"id": 30, "cmd": "subscribe", "params": {
+            "channels": ["orderbook_delta"], "market_tickers": ["b", "c"], "use_yes_price": True,
+        }}, _ack(30), generation=2)
+    else:
+        _record(writer, {"type": "market", "assets_ids": ["b", "c"]}, generation=2)
+    _record(writer, snapshot(venue, "b", 1), snapshot(venue, "c", 2), generation=2)
+    writer.seal()
+    assert _usable(tmp_path)[-5:] == (["ab", "", "", "b", "bc"] if venue == "kalshi" else ["a", "ab", "", "b", "bc"])
 
 
 @pytest.mark.parametrize(("command", "yes", "gap"), [
@@ -273,7 +385,7 @@ async def test_enospc_keeps_trading_and_leaves_prior_seals_and_partial_file(tmp_
     status, output = _inspect(path)
     assert status == 3
     assert "CAPTURE_OPEN.part" in json.loads(output)["incomplete_files"]
-    assert list(path.glob("chunk_*.jsonl.gz.part"))
+    assert list(path.glob("chunk_*.pmktpack.part"))
 
 
 @pytest.mark.asyncio
@@ -283,7 +395,7 @@ async def test_managed_final_inventory_flags_a_missing_suffix(tmp_path):
     kind, wire = "frame", b"[]"
     try:
         sink(BookFrameObservation("polymarket", "0", 1, 1, 1, kind, wire))
-        await until(lambda: (path / "chunk_000001.jsonl.gz.manifest.json").exists())
+        await until(lambda: (path / "chunk_000001.pmktpack.manifest.json").exists())
         sink(BookFrameObservation("polymarket", "0", 1, 2, 2, kind, wire))
     finally:
         await sink.close()

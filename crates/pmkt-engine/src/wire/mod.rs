@@ -304,6 +304,7 @@ pub enum Event {
         sid: Option<i64>,
         book_channel: bool,
     },
+    SubscriptionUpdated(Sequence),
     SubscriptionError,
     Other,
 }

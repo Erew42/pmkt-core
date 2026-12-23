@@ -107,6 +107,8 @@ include = [
 exclude = [
   "**/__pycache__/**", "**/*.pyc", "src/pmkt/_build_info.json",
   { path = "crates/pmkt-capture-convert/**", format = "sdist" },
+  { path = "crates/pmkt-capture-record/**", format = "sdist" },
+  { path = "crates/pmkt-capture-pack/target/**", format = "sdist" },
   { path = "src/pmkt/_native*.so", format = "sdist" },
   { path = "src/pmkt/_native*.pyd", format = "sdist" },
 ]

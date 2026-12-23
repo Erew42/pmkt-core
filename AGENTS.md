@@ -55,6 +55,7 @@ python -m mypy src
 python -m pytest -q
 cargo test
 cargo test --manifest-path crates/pmkt-capture-convert/Cargo.toml --locked
+cargo test --manifest-path crates/pmkt-capture-record/Cargo.toml --locked
 ```
 
 Build and install the wheel outside the checkout for changes to package

@@ -158,6 +158,10 @@ impl ShardFeed {
         })
     }
 
+    fn add_instruments(&mut self, instruments: Vec<String>) {
+        self.shard.add_instruments(instruments);
+    }
+
     #[pyo3(signature = (generation, now_ns, *, command_id=None))]
     fn connected(&mut self, generation: u64, now_ns: u64, command_id: Option<i64>) -> PyResult<()> {
         self.shard

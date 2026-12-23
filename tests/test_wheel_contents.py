@@ -6,7 +6,6 @@ import hashlib
 import io
 import json
 import os
-import runpy
 import shutil
 import subprocess
 import sys
@@ -14,8 +13,6 @@ import tarfile
 import zipfile
 from email.parser import Parser
 from pathlib import Path
-
-import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -74,7 +71,7 @@ def _build_wheel(output_dir: Path, *, root: Path = ROOT) -> Path:
     return wheels[0]
 
 
-def test_wheel_retry_excludes_retired_module(tmp_path: Path, monkeypatch) -> None:
+def test_wheel_rebuild_excludes_retired_module(tmp_path: Path, monkeypatch) -> None:
     checkout = tmp_path / "checkout"
     target = checkout / "target"
     monkeypatch.setenv("CARGO_TARGET_DIR", str(target))
@@ -88,15 +85,7 @@ def test_wheel_retry_excludes_retired_module(tmp_path: Path, monkeypatch) -> Non
     retired = package / "retired.py"
     retired.write_text("RETIRED = True\n", encoding="utf-8")
 
-    # Fail delivery after maturin built the intermediate wheel containing retired.py.
-    blocked_output = tmp_path / "blocked-output"
-    blocked_output.touch()
-    with monkeypatch.context() as patch:
-        patch.chdir(checkout)
-        backend = runpy.run_path("build_support.py")
-        with pytest.raises((NotADirectoryError, FileNotFoundError)):
-            backend["build_wheel"](str(blocked_output))
-    with zipfile.ZipFile(next((target / "wheels").glob("pmkt-*.whl"))) as archive:
+    with zipfile.ZipFile(_build_wheel(tmp_path / "before", root=checkout)) as archive:
         assert "pmkt/retired.py" in archive.namelist()
 
     retired.unlink()

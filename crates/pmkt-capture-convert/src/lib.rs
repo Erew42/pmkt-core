@@ -281,7 +281,7 @@ pub fn convert_session(
     Ok(summary)
 }
 
-/// Convert one or more standalone `.jsonl` / `.jsonl.gz` / `.jsonl.zst` files (no manifest required).
+/// Convert one or more standalone compact or `.jsonl` / `.jsonl.gz` / `.jsonl.zst` files (no manifest required).
 pub fn convert_files(
     inputs: &[PathBuf],
     out_dir: &Path,

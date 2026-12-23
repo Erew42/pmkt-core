@@ -11,11 +11,13 @@ from enum import Enum
 from pathlib import Path
 from typing import Annotated, Any, Optional
 
+import httpx
 import pandas as pd
 import typer
 
 from pmkt.tokens import flatten_token_ids
 from pmkt.exchanges.polymarket.clob import AsyncClobClient
+from pmkt.exchanges.polymarket.gamma import AsyncGammaClient
 from pmkt.exchanges.read_auth import (
     ReadAuthHeaderProvider,
 )
@@ -35,6 +37,8 @@ from pmkt.data.normalize_books import kalshi_orderbook_to_topbook
 from pmkt.data.schemas import TOPBOOK_COLUMNS
 from pmkt.data.storage.parquet import read_parquet, write_parquet
 from pmkt.cli.shared import error_exit, required_column, unique_nonempty_strings
+from pmkt.streaming.market_recorder import record_markets
+from pmkt.streaming.market_selection import KalshiMarkets, PolymarketMarkets, load_selection
 
 
 class BookOutputFormat(str, Enum):
@@ -55,13 +59,13 @@ def record_raw_ws(
     end_utc: Annotated[str, typer.Option(help="Stop at this explicit UTC timestamp (ISO 8601).")],
     header_provider: Annotated[Optional[str], typer.Option(help="Kalshi read-auth provider MODULE:ATTRIBUTE.")] = None,
     chunk_seconds: Annotated[Optional[float], typer.Option(help="Chunk rotation period in seconds; uses the recorder default when omitted.", min=0.001)] = None,
-    gzip_level: Annotated[Optional[int], typer.Option(help="Gzip compression level; uses the recorder default when omitted.", min=1, max=9)] = None,
+    gzip_level: Annotated[Optional[int], typer.Option(help="Select gzip JSONL at this level. Omit for compact capture.", min=1, max=9)] = None,
     lag_warn_ms: Annotated[Optional[float], typer.Option(help="Warn above this sampled exchange-lag median in milliseconds; uses the recorder default when omitted.", min=0)] = None,
     low_free: Annotated[Optional[int], typer.Option(help="Warn below this many free disk bytes; recording continues.", min=0)] = None,
     critical_free: Annotated[Optional[int], typer.Option(help="Pause writing below this many free disk bytes and count dropped frames.", min=0)] = None,
     gap_reconnect_min_interval: Annotated[Optional[float], typer.Option(help="Minimum seconds between Kalshi gap reconnects; intervening gaps defer a reconnect until the interval expires.", min=0)] = None,
 ) -> None:
-    """Capture verbatim public WebSocket frames in gzip JSONL chunks (POSIX)."""
+    """Capture verbatim public WebSocket frames in compact chunks (POSIX)."""
     logging.basicConfig(level=logging.INFO)
     capture = _load_stream_collector("pmkt.streaming.raw_capture", "capture_raw_ws")
     run = _load_stream_collector("pmkt.streaming.raw_capture", "run")
@@ -90,6 +94,48 @@ def record_raw_ws(
     print(f"Raw capture: {reason}")
     if reason not in {"deadline", "end_already_passed"}:
         raise typer.Exit(code=1)
+
+
+def record_market(
+    venue: Annotated[RawCaptureVenue, typer.Option(help="Public market-data venue.")],
+    out: Annotated[Path, typer.Option(help="Folder for recordings and their status files.")],
+    selection: Annotated[Optional[Path], typer.Option(help="JSON file with the names to include and exclude per venue. Records every market when omitted.")] = None,
+    header_provider: Annotated[Optional[str], typer.Option(help="Kalshi read-auth provider MODULE:ATTRIBUTE.")] = None,
+    recorder: Annotated[str, typer.Option(help="The pmkt-capture-record program.")] = "pmkt-capture-record",
+    end_utc: Annotated[Optional[str], typer.Option(help="Stop at this UTC timestamp (ISO 8601). Records until stopped when omitted.")] = None,
+) -> None:
+    """Record a venue's markets with the Rust recorder, one recording per day (Linux)."""
+    logging.basicConfig(level=logging.INFO)
+    # Each request would be one log line.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    auth = _load_read_auth_header_provider(header_provider) if venue == RawCaptureVenue.KALSHI else None
+    try:
+        settings = load_selection(selection, venue.value) if selection else {}
+        end = None if end_utc is None else datetime.fromisoformat(end_utc.replace("Z", "+00:00"))
+        if end is not None and end.tzinfo is None:
+            raise ValueError("--end-utc needs a time zone, such as +00:00")
+        complete = asyncio.run(
+            _record_market_async(
+                venue.value, end=end, out=out, settings=settings, command=[recorder], auth=auth
+            )
+        )
+    except (ValueError, OSError, RuntimeError, httpx.HTTPError) as exc:
+        error_exit(str(exc))
+    if not complete:
+        error_exit("the recording is incomplete; see its status file")
+
+
+async def _record_market_async(venue: str, **options: Any) -> bool:
+    config = PmktConfig.from_env()
+    if venue == "kalshi":
+        async with AsyncKalshiClient(config=config) as kalshi:
+            return await record_markets(
+                KalshiMarkets(kalshi), venue=venue, url=config.resolved_kalshi_ws_url, **options
+            )
+    async with AsyncGammaClient(config=config) as gamma:
+        return await record_markets(
+            PolymarketMarkets(gamma), venue=venue, url=config.clob_ws_url, **options
+        )
 
 
 def _load_stream_collector(module_name: str, attribute_name: str) -> Any:

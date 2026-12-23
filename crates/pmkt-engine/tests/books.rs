@@ -334,6 +334,42 @@ fn kalshi_ack_is_bound_to_command_and_sid_and_sequence_is_shard_wide() {
     );
 }
 #[test]
+fn kalshi_update_reply_shares_the_book_sequence_and_added_books_join() {
+    let snapshot = |ticker, seq| json!({"type":"orderbook_snapshot","sid":12,"seq":seq,"msg":{"market_ticker":ticker,"yes":[["0.2","3"]]}});
+    let reply = |sid, seq| json!({"type":"ok","id":8,"sid":sid,"seq":seq,"msg":{"market_tickers":["X","Y"]}});
+    let start = || {
+        let mut f = ShardFeed::new(Venue::Kalshi, "s", ["X"], FeedTimeouts::default()).unwrap();
+        f.connected(1, Some(7), 0).unwrap();
+        ingest(
+            &mut f,
+            json!({"type":"subscribed","id":7,"msg":{"sid":12,"channel":"orderbook_delta"}}),
+            1,
+        );
+        ingest(&mut f, snapshot("X", 1), 2);
+        f
+    };
+    let mut f = start();
+    f.add_instruments(["X", "Y"]);
+    // Replies on the trade subscription count separately.
+    ingest(&mut f, reply(13, 1), 3);
+    ingest(&mut f, reply(12, 2), 3);
+    assert!(f.observation("X", 3).unwrap().book.is_some());
+    assert!(f.observation("Y", 3).unwrap().book.is_none());
+    ingest(&mut f, snapshot("Y", 3), 4);
+    for id in ["X", "Y"] {
+        assert!(f.observation(id, 4).unwrap().book.is_some());
+    }
+    let mut f = start();
+    assert!(
+        f.ingest("s", 1, reply(12, 3).to_string().as_bytes(), 3)
+            .is_err()
+    );
+    assert_eq!(
+        f.health("X", 3).unwrap().reason.as_deref(),
+        Some("subscription_sequence_gap")
+    );
+}
+#[test]
 fn malformed_first_present_ladder_cannot_fall_back_and_empty_is_intact() {
     let mut b = VenueBooks::new(BookMode::kalshi(), ["X"]);
     let mut m = json!({"type":"orderbook_snapshot","sid":0,"seq":1,"msg":{"market_ticker":"X","yes_dollars_fp":"bad","yes":[["0.4","1"]]}});

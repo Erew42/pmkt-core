@@ -18,6 +18,7 @@ from pmkt.cli.schema import dataset_app, schema_app
 from pmkt.cli.streaming import (
     collect_books,
     collect_kalshi_books,
+    record_market,
     record_raw_ws,
 )
 
@@ -35,6 +36,7 @@ app.command("query")(query_cmd)
 app.command("collect-books")(collect_books)
 app.command("collect-kalshi-books")(collect_kalshi_books)
 app.command("record-raw-ws")(record_raw_ws)
+app.command("record-market")(record_market)
 app.command("inspect-raw-capture")(inspect_raw_capture)
 app.command("compute-features")(compute_features_cmd)
 app.command("record-topbooks")(record_topbooks_cmd)

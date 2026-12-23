@@ -12,6 +12,7 @@ crate-type = ["cdylib"]
 workspace = true
 
 [dependencies]
+pmkt-capture-pack = { path = "../pmkt-capture-pack" }
 serde_json = "1"
 pmkt-engine = { path = "../pmkt-engine" }
 pyo3 = { version = "0.28", features = ["abi3-py310"] }

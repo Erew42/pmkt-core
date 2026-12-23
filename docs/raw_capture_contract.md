@@ -6,13 +6,21 @@ connection and its reconnects, for one fixed market list. The session contains
 the wire messages and collector observations. `RawCaptureReplay` uses those
 messages to rebuild book state.
 
-The frame and chunk format preserves the standalone recorder at revision
-`d38d566`: schema names, envelope field order and serialization, compressed bytes,
-checksums and hash chains remain interchangeable. Disclaimer fields now live only
-in `PROVENANCE.json`; sessions written by earlier versions also carry them in
-chunk manifests and state files (including `live_state.json`, `READY.json` and
-`FINAL.json`). Readers must ignore unknown fields. Retained recordings require
-no migration; this metadata cleanup does not change frame lines or chunk bytes.
+New recordings use the native compact writer by default. Both storage formats
+carry the same v1 envelope fields, original payload strings, clocks, ordering,
+gap records and session hash chain. Earlier gzip recordings remain readable
+without migration. For consumers that only understand gzip, pass
+`--gzip-level 6` or `gzip_level=6` to select the previous writer.
+
+Upgrade readers and include `*.pmktpack` and their manifests in any external
+archive filters before switching writers. Older readers can overlook compact
+files. The Python reader, replay, inspection and benchmark commands and the Rust
+converter recognize both extensions. A chunk index can appear only once.
+To roll back, start a new session with an explicit gzip level. Retain a
+compact-capable reader for already written files.
+
+Disclaimer fields live in `PROVENANCE.json`. Earlier sessions can also carry them
+in chunk manifests and state files. Readers must ignore unknown metadata keys.
 
 ## Inputs and runtime
 
@@ -51,8 +59,8 @@ RUNS/RUN/INSTANCE/YYYYmmddTHHMMSSZ_<8 random hex digits>/
     PROVENANCE.json
     READY.json
     live_state.json
-    chunk_000001.jsonl.gz
-    chunk_000001.jsonl.gz.manifest.json
+    chunk_000001.pmktpack
+    chunk_000001.pmktpack.manifest.json
     FINAL.json
 ```
 
@@ -91,7 +99,7 @@ separate subscriptions, IDs 1/2/3: `orderbook_delta` with `use_yes_price=true`,
 
 ## Frame envelopes
 
-Each gzip member contains UTF-8 JSONL: one envelope per received message, control
+Both formats expose one envelope per received message, control
 frame, sent subscription/heartbeat or local diagnostic. TEXT payloads are the
 exact strings delivered by websockets, including whitespace, escapes and JSON
 batches. Binary messages and received WebSocket control payloads are base64.
@@ -113,11 +121,24 @@ Fields, in serialization order:
 | `direction` | `received`, `sent`, `local` or `received_control_base64`. |
 | `payload_raw` | Exact TEXT string, base64 payload, or a local diagnostic string. |
 
-JSON uses ASCII escaping, compact `,`/`:` separators and a trailing newline.
-The optimized serializer produces the same bytes as `json.dumps(...,
-ensure_ascii=True, separators=(',', ':')) + '\n'`. Gzip uses `mtime=0` and
-`--gzip-level` 1–9 (library default `GZIP_LEVEL`). Compression level changes
-compressed hashes, not the decompressed envelope format.
+New compact chunks use [pmktpack.v2](../crates/pmkt-capture-pack/README.md).
+The native writer stores repeated fields in compressed columns. For known
+message layouts it stores just enough information to regenerate the original
+payload string. Any spelling outside those layouts is stored verbatim.
+The reader streams UTF-8 JSONL into the usual frame validation. Escaping of
+the surrounding JSON can differ. The decoded `payload_raw` stays exact.
+
+The compact writer stores integer wall-clock nanoseconds as deltas alongside
+independent monotonic deltas. It formats the first and last observations when
+sealing the manifest. Replay reconstructs the original UTC spelling per frame.
+Local observations retain the previous ISO microsecond precision and omit zero
+fractions. Explicitly supplied times retain all nine fractional digits, including
+zeros. Clock steps backward are preserved.
+
+Explicit gzip levels 1 through 9 select the original JSONL format. Level 6 matches
+the previous default. These chunks use ASCII escaping, compact separators,
+a trailing newline and gzip `mtime=0`. Changing the storage encoding changes
+the compressed bytes, size and digest.
 
 `frame_type` values are `text`, `app_ping`, `app_pong`, `binary_base64`,
 `ws_ping`, `ws_pong`, `ws_close`, `subscription`, `transport_error`, `seq_gap`
@@ -135,14 +156,16 @@ chains prove local ordering, not global exchange ordering or network completenes
 
 Chunks rotate at the library's `CHUNK_SECONDS` interval (`--chunk-seconds`),
 without a reconnect. A session may have no chunks if nothing was stored. The
-active chunk has suffix `.jsonl.gz.part`. The writer closes and fsyncs it, hashes its exact
-compressed bytes, renames it to `.jsonl.gz`, then atomically publishes and fsyncs
+active chunk ends in `.pmktpack.part` or `.jsonl.gz.part`. The writer finishes
+and fsyncs it, hashes its exact stored bytes, removes the `.part` suffix by
+renaming the file, then atomically publishes and fsyncs
 the `.manifest.json` sidecar. Only a sealed chunk **with its manifest** is a
 published pair. A missing manifest, `.part` or `.tmp` is incomplete evidence;
-do not treat it as a sealed chunk. A crashed `.part` may lack a valid gzip tail.
+do not treat it as a sealed chunk. A crashed `.part` may lack its final block or trailer.
 
-Each manifest contains:
+The following fields appear in chunk manifests.
 
+- `encoding` in new manifests is `pmktpack.v2` or `jsonl.gz`. Older gzip manifests may omit this field.
 - `schema`: `<venue>.public_raw_chunk.v1`; `venue`, `instance`, `recording_id`,
   `filename`, `sha256`, `md5`, `size_bytes` (hashes/sizes of compressed bytes).
 - `frame_count`, `first_frame_seq`, `last_frame_seq`, sorted
@@ -162,8 +185,8 @@ session directory names chronologically. There is no cross-session chain.
 
 ## Reading sealed chunks
 
-The standard-library-only `pmkt.streaming.raw_reader` reads existing sessions
-without installing the streaming extra. `list_session_chunks(session)` returns
+`pmkt.streaming.raw_reader` reads existing sessions without installing the
+streaming extra. `list_session_chunks(session)` returns
 `SessionChunks`: numerically ordered `SealedChunk` pairs (path and manifest dict)
 and an `incomplete` tuple of paths. Unpaired chunks, orphan manifests, `.part`
 and `.tmp` files are reported there and never decoded as sealed chunks. Other
@@ -243,8 +266,8 @@ empty evidence, and `3` for verified evidence with gaps or incomplete files.
 chunk writer from a worker thread and supports Windows and POSIX. Pass it as
 `ManagedBookFeed(frame_observer=...)`, use one new directory per feed, and
 `await sink.close()` after closing the feed. `queue_size` bounds queued
-observations, `chunk_seconds` controls rotation, and `gzip_level` controls
-compression. `ChunkWriter` is also available as a synchronous building block
+observations and `chunk_seconds` controls rotation. The default `gzip_level=None`
+selects compact capture. An integer level selects gzip JSONL. `ChunkWriter` is also available as a synchronous building block
 for a caller that owns its own storage thread.
 
 The managed recording uses one UUID and one ordered chunk chain across all
@@ -274,21 +297,58 @@ and remains usable if the disk rejects the final status write. A process crash
 can discard queued observations, so their exact count may be unavailable.
 Readers should inspect the session once its writer has stopped.
 
+The Rust program [`pmkt-capture-record`](../crates/pmkt-capture-record/README.md)
+writes the same managed layout for many connections of one venue. `shard_id` is
+the connection's number as text. It records the `subscription` messages it
+sends instead of `connecting` and `connected` events. Together they are the
+list of recorded markets. It stores the heartbeats it sends (`app_ping`) and
+receives (`app_pong`, `ws_ping`, `ws_pong`) and the venue's close frame
+(`ws_close`, empty if the frame has no code). Every ended socket leaves a local
+`disconnected` event whose payload is the reason. A Kalshi
+sequence gap is stored as `seq_gap` just before it. It has no `queue_gap`,
+because it stops reading instead of dropping messages. In `PROVENANCE.json`,
+`recorder` names the program, and `settings` holds the address, the `tuning`
+and the caller's own settings under `selection`. `FINAL.json` adds `reason`: the caller's stop reason,
+`signal`, `control_closed`, `unreadable_command`, `low_disk_space`,
+`storage_error`, `writer_stopped` or `internal_error`. `partial` is false when
+every received message is in a sealed chunk and no error occurred. After a stop
+for low disk space the messages that arrived during the stop can be missing.
+`dropped_frames_total` counts them, and `partial` is then true.
+
+`pmkt record-market` controls that program. Three properties of its recordings
+matter for research:
+
+- For Polymarket, only connection 0 asks for `new_market`, `market_resolved` and
+  `best_bid_ask` messages. Other markets' resolutions are therefore not in the
+  recording. Closing times and results are in the venues' market data
+  afterwards. The best prices follow from the book.
+- A closed market stays subscribed until the next daily recording. After a
+  reconnect Polymarket sends no book for it.
+- Daily recordings overlap by at least 10 minutes and can both hold a message.
+
 `pmkt.streaming.RawCaptureReplay(session)` is a single-pass iterator over
 sealed `RawFrame` values, `ChunkGap` values, and `ReplayGap` diagnostics. It
 feeds original received bytes to the live `ShardFeed` kernel in receipt order,
 with a book state per shard. A Polymarket array is ingested in element order
 before the iterator yields the frame. Call `replay.book(shard_id, instrument)`
 after a step for `(bids, asks)` as exact-decimal ladders, or `None` when a book
-is unavailable. Standalone captures use shard ID `"0"` and load instruments
+is unavailable or the recording has not subscribed to it yet. Standalone captures use shard ID `"0"` and load instruments
 from provenance or the observed subscription. For Kalshi, the replay uses the
 recorded book subscription command and requires its matching acknowledgement.
 Archives without a command ID emit `missing_kalshi_command_id` and retain the
 raw frames for inspection.
+Markets can join a running subscription through a recorded Polymarket
+`operation: "subscribe"` message or a Kalshi `add_markets` command. Existing
+books keep their state. Kalshi's reply to that command shares the sequence of
+the book messages and is checked with them. A new generation can use a different
+market list.
 The live kernel supports the YES price basis. An explicit different basis
 yields `unsupported_kalshi_price_mode` and leaves those books unavailable.
 
 Missing chunks, recorded losses and sequence errors clear existing book state.
+So does silence without a heartbeat, for 25 seconds on Polymarket and 60 on
+Kalshi. A recording whose provenance names a `recorder` is exempt, because that
+program ends silent sockets itself and records `disconnected`.
 A new generation requires new baselines and its own Kalshi acknowledgement.
 Within the same generation, replay can reuse an already verified matching
 acknowledgement to accept a fresh baseline after a gap. A corrupt chunk raises
@@ -311,7 +371,7 @@ invalidates state at both boundaries.
 `kalshi_channels` (null for Polymarket), `end_utc` (requested deadline),
 `started_utc`, `recording_id`, `pid`, `source_hashes` (input list and recorder
 module path mapped to SHA-256, MD5 and byte size), `event_loop` (`asyncio` or
-`uvloop <version>`), `gzip_level`, `lag_warn_ms`, and the disclaimer fields.
+`uvloop <version>`), `encoding`, `gzip_level` (null for compact), `lag_warn_ms`, and the disclaimer fields.
 Only this object contains `raw_only=true`, `recording_v1=false`,
 `reconstruction_pending=true`, `network_losslessness_proven=false`, and
 `timestamp_semantics="collector_receive_not_network_arrival"` in new sessions.

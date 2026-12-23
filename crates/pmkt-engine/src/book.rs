@@ -489,6 +489,10 @@ impl VenueBooks {
     pub(crate) fn follows(&self, sid: i64, seq: i64) -> bool {
         self.sequences.follows(sid, seq)
     }
+    /// Count a message without book content. Returns whether it left a gap.
+    pub(crate) fn count(&mut self, sid: i64, seq: i64) -> bool {
+        self.sequences.gap(sid, seq)
+    }
     pub fn instruments(&self) -> impl Iterator<Item = &str> {
         self.books.keys().map(String::as_str)
     }

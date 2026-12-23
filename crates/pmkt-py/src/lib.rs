@@ -1,4 +1,5 @@
 mod book;
+mod capture;
 mod feed;
 mod local_book;
 
@@ -10,6 +11,8 @@ fn engine_error(error: pmkt_engine::Error) -> PyErr {
 
 #[pymodule]
 fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_class::<capture::PackedWriter>()?;
+    module.add_class::<capture::PackedReader>()?;
     module.add_class::<feed::ShardFeed>()?;
     module.add_function(wrap_pyfunction!(book::book_integrity, module)?)?;
     module.add_function(wrap_pyfunction!(local_book::update_market_book, module)?)?;

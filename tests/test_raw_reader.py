@@ -27,7 +27,7 @@ from pmkt.streaming.raw_reader import (
 
 @pytest.fixture
 def writer(tmp_path):
-    return ChunkWriter(tmp_path, "recording", "polymarket", "polymarket_00")
+    return ChunkWriter(tmp_path, "recording", "polymarket", "polymarket_00", gzip_level=6)
 
 
 def manifest_path(path):
@@ -57,7 +57,7 @@ def test_writer_round_trip_preserves_every_envelope_field(tmp_path, monkeypatch,
 
     monkeypatch.setattr(raw_capture, "utc", lambda: "2026-11-04T15:50:19+00:00")
     monkeypatch.setattr(raw_capture.time, "monotonic_ns", lambda: 123456789)
-    writer = ChunkWriter(tmp_path, "recording", venue, venue + "_00")
+    writer = ChunkWriter(tmp_path, "recording", venue, venue + "_00", gzip_level=6)
     payload = ' {"escaped": "é\\n", "value": 0} \n'
     writer.write("subscription", "{}", 1, "sent")
     writer.write("text", payload, 1)

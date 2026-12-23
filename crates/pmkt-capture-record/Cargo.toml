@@ -1,0 +1,35 @@
+[package]
+name = "pmkt-capture-record"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Records public Polymarket or Kalshi market data over many connections into one compact session"
+
+[lints.rust]
+unsafe_code = "forbid"
+warnings = "deny"
+
+[workspace]
+
+[dependencies]
+pmkt-capture-pack = { path = "../pmkt-capture-pack" }
+anyhow = "1"
+data-encoding = "2"
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+md-5 = "0.10"
+memchr = "2"
+rustix = { version = "1", features = ["fs", "time"] }
+# Only selects the encryption library for tokio-tungstenite.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+sha2 = "0.10"
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "signal", "sync", "time"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "handshake", "rustls-tls-webpki-roots"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
