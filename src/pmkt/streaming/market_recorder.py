@@ -44,8 +44,10 @@ LOOKUPS = 10
 # Kalshi announces its 15-minute markets a month ahead and lists a day of them only
 # some hours before that day begins, so no announcement leads to them.
 LIST_AGAIN_S = 3 * 3600.0
-# A new recording overlaps the old one by this much.
+# A new recording overlaps the old one by at least this much.
 OVERLAP = timedelta(minutes=10)
+# How often to check whether the new recording is connected when that takes longer.
+CHECK = timedelta(seconds=5)
 # After Kalshi's weekly maintenance (Thursday 3:00 to 5:00 in New York), before most sports.
 SWITCH_UTC = clock_time(10, 30)
 # The recorder itself gives up on a hanging disk after 30 s.
@@ -86,11 +88,14 @@ class MarketRecording:
             "url": url,
             "session": str(self.session),
             "recording_id": str(uuid.uuid4()),
-            "settings": {"selection": dict(settings)},
+            "settings": dict(settings),
             # The recorder's own defaults apply to everything left out.
             "tuning": dict(tuning or {}),
         }
         self._known: set[str] = set()
+        # Instruments of the last full listing and of markets found since. A closed
+        # market stays subscribed, and Polymarket sends no book for it after a reconnect.
+        self._listed: set[str] = set()
         self._ready: list[ListedMarket] = []
         self._planned: dict[str, ListedMarket] = {}
         # Announced markets the listing has not shown yet: event and lookups so far.
@@ -110,7 +115,7 @@ class MarketRecording:
         self._tasks: list[asyncio.Task[None]] = []
 
     async def start(self) -> None:
-        await self._select(self._source.listed())
+        self._listed = await self._select(self._source.listed())
         unknown = [
             f"{level} {name!r}"
             for level, name in sorted(self._selection.unseen)
@@ -147,6 +152,12 @@ class MarketRecording:
         return self._tasks[0]
 
     @property
+    def live(self) -> bool:
+        """Every connection has loaded its books, as of the last status."""
+        states = [c["state"] for c in self._recorder.get("connections", [])]
+        return states == ["live"] * len(self._sizes)
+
+    @property
     def complete(self) -> bool:
         return self.final is not None and not self.final["partial"]
 
@@ -169,8 +180,11 @@ class MarketRecording:
             self._process.stdin.write(json.dumps(line).encode() + b"\n")
             await self._process.stdin.drain()
 
-    async def _select(self, listed: AsyncIterator[ListedMarket]) -> None:
+    async def _select(self, listed: AsyncIterator[ListedMarket]) -> set[str]:
+        """Take the new markets the selection wants. Returns all listed instruments."""
+        instruments: set[str] = set()
         async for market in listed:
+            instruments.update(market.instruments)
             self._announced.pop(market.market_id, None)
             if market.market_id in self._known or not self._selection.wants(market):
                 continue
@@ -179,6 +193,7 @@ class MarketRecording:
                 self._ready.append(market)
             else:
                 self._planned[market.market_id] = market
+        return instruments
 
     async def _open_ready(self) -> None:
         soon = time.time() + LEAD_S
@@ -218,6 +233,8 @@ class MarketRecording:
     async def _follow(self) -> None:
         while True:
             await asyncio.sleep(STEP_S)
+            # The full listing can take longer than the time left before a market opens.
+            await self._open_ready()
             try:
                 await self._find_new()
                 self._problem = None
@@ -229,12 +246,12 @@ class MarketRecording:
     async def _find_new(self) -> None:
         socket, now = self._socket, time.monotonic()
         if socket != self._listed_socket or now - self._listed_at >= LIST_AGAIN_S:
-            await self._select(self._source.listed())
+            self._listed = await self._select(self._source.listed())
             self._listed_socket, self._listed_at = socket, now
         waiting = dict(self._announced)
         events = sorted({event for event, _ in waiting.values()})
         for first in range(0, len(events), LOOKUP_SIZE):
-            await self._select(
+            self._listed |= await self._select(
                 self._source.of_events(events[first : first + LOOKUP_SIZE])
             )
         for market_id, (event, lookups) in waiting.items():
@@ -298,6 +315,10 @@ class MarketRecording:
         logger.warning("%s: %s", self.session, problem)
 
     def _write_status(self) -> None:
+        missing_books = {
+            connection: [name for name in names if name in self._listed]
+            for connection, names in self._missing_books.items()
+        }
         status = {
             "updated_at_utc": datetime.now(timezone.utc).isoformat(),
             "session": str(self.session),
@@ -306,7 +327,7 @@ class MarketRecording:
             "announced_waiting": len(self._announced),
             "announced_not_found": self._not_found,
             "problem": self._problem,
-            "missing_books": self._missing_books,
+            "missing_books": missing_books,
             "recorder": self._recorder,
             "final": self.final,
         }
@@ -329,7 +350,7 @@ async def record_markets(
     recorder stops by itself, for example because the disk is almost full.
     """
 
-    finished: list[MarketRecording] = []
+    finished: list[bool] = []
     task = asyncio.create_task(_record_days(source, switch_utc, finished, options))
     loop = asyncio.get_running_loop()
     for number in (signal.SIGTERM, signal.SIGINT):
@@ -343,13 +364,13 @@ async def record_markets(
     finally:
         for number in (signal.SIGTERM, signal.SIGINT):
             loop.remove_signal_handler(number)
-    return all(recording.complete for recording in finished)
+    return all(finished)
 
 
 async def _record_days(
     source: MarketSource,
     switch_utc: clock_time,
-    finished: list[MarketRecording],
+    finished: list[bool],
     options: Mapping[str, Any],
 ) -> None:
     running: list[MarketRecording] = []
@@ -370,12 +391,17 @@ async def _record_days(
                 except Exception as error:
                     logger.warning("the next recording cannot start yet: %s", error)
                     await _run_until(running, datetime.now(timezone.utc) + OVERLAP)
-            await _run_until(running, switch)
-            await running[0].stop()
-            finished.append(running.pop(0))
+            await _run_until(running, datetime.now(timezone.utc) + OVERLAP)
+            old, new = running
+            if not new.live:
+                logger.warning("%s goes on until the next recording is connected", old.session)
+            while not new.live:
+                await _run_until(running, datetime.now(timezone.utc) + CHECK)
+            await old.stop()
+            finished.append(running.pop(0).complete)
     finally:
         await asyncio.gather(*(recording.stop() for recording in running))
-        finished += running
+        finished += [recording.complete for recording in running]
 
 
 def _next_switch(now: datetime, at: clock_time) -> datetime:

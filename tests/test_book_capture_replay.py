@@ -150,14 +150,11 @@ def _record(writer, *messages, generation=1):
 
 
 def _usable(session):
-    """Usable books after every step. Any gap fails the test."""
-    replay, steps, known = RawCaptureReplay(session), [], set()
+    """Usable books after every step, also asked for before they join. Any gap fails the test."""
+    replay, steps = RawCaptureReplay(session), []
     for item in replay:
         assert not isinstance(item, ReplayGap), item
-        if item.frame_type == "subscription":
-            data = json.loads(item.payload_raw)
-            known.update(data.get("assets_ids") or data["params"]["market_tickers"])
-        steps.append("".join(i for i in sorted(known) if replay.book("0", i) is not None))
+        steps.append("".join(i for i in "abc" if replay.book("0", i) is not None))
     return steps
 
 
@@ -219,6 +216,27 @@ def test_polymarket_subscription_sent_in_parts_keeps_earlier_books(tmp_path):
     )
     writer.seal()
     assert _usable(tmp_path) == ["", "a", "a", "a", "ab", "ab", "abc"]
+
+
+@pytest.mark.parametrize("recorder", [{}, {"recorder": "pmkt-capture-record 0.1.0"}])
+def test_only_the_rust_recorder_has_judged_silence_already(tmp_path, recorder):
+    venue = "polymarket"
+    (tmp_path / "PROVENANCE.json").write_text(json.dumps(
+        {"capture_format": "managed_book.v1", "venue": venue, "recording_id": "id", **recorder}
+    ))
+    writer = ChunkWriter(tmp_path, "id", venue, "managed_book")
+    # No PONG arrives, but the socket is alive.
+    messages = [{"type": "market", "assets_ids": ["a"]}, *[snapshot(venue, "a")] * 3]
+    for second, message in zip((0, 1, 20, 40), messages):
+        sent = "assets_ids" in message
+        writer.write(
+            "subscription" if sent else "text", json.dumps(message), 1, "sent" if sent else "received",
+            shard_id="0", recv_ts_ns=second * 10**9, recv_mono_ns=second * 10**9,
+        )
+    writer.seal()
+    replay = RawCaptureReplay(tmp_path)
+    usable = [replay.book("0", "a") is not None for item in replay if not isinstance(item, ReplayGap)]
+    assert usable == [False, True, True, bool(recorder)]
 
 
 @pytest.mark.parametrize("venue", ["polymarket", "kalshi"])

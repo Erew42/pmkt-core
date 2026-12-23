@@ -231,10 +231,12 @@ impl Connection {
                 return Ok(false);
             }
             Message::Close(frame) => {
-                let (code, reason) = frame.map_or((1005, String::new()), |frame| {
-                    (frame.code.into(), frame.reason.to_string())
-                });
-                let payload = [&u16::to_be_bytes(code)[..], reason.as_bytes()].concat();
+                let Some(frame) = frame else {
+                    self.put(context, Kind::WsClose, &[]);
+                    bail!("closed by the venue without a code");
+                };
+                let (code, reason) = (u16::from(frame.code), frame.reason);
+                let payload = [&code.to_be_bytes()[..], reason.as_bytes()].concat();
                 self.put(context, Kind::WsClose, &payload);
                 bail!("closed by the venue: {code} {reason}");
             }
