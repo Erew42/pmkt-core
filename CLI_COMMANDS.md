@@ -108,8 +108,9 @@ installed version.
 - `record-market`: record every market of one venue, or a selection, until stopped
   (Linux). It starts the Rust program
   [`pmkt-capture-record`](crates/pmkt-capture-record/README.md), adds new markets
-  about once a minute and starts a new recording every day at 10:30 UTC. The new
-  recording overlaps the old one by 10 minutes, and each can be read on its own.
+  about once a minute, reads the full market list again every three hours and starts
+  a new recording every day at 10:30 UTC. The new recording overlaps the old one by
+  10 minutes, and each can be read on its own.
 
   ```bash
   cargo build --release --locked --manifest-path crates/pmkt-capture-record/Cargo.toml
