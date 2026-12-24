@@ -76,7 +76,7 @@ fn text(obj: &Object<'_>) -> PyResult<Option<String>> {
         return Ok(Some(
             token
                 .parse::<serde_json::Number>()
-                .map_or_else(|_| token, |n| n.to_string()),
+                .map_or(token, |n| n.to_string()),
         ));
     }
     Ok(None)
@@ -136,9 +136,7 @@ fn snapshot_value(obj: &Object<'_>, remaining_depth: usize) -> PyResult<Value> {
         return obj.extract().map(Value::String);
     }
     let token = obj.str()?.to_str()?.to_owned();
-    Ok(token
-        .parse()
-        .map_or_else(|_| Value::String(token), Value::Number))
+    Ok(token.parse().map_or(Value::String(token), Value::Number))
 }
 
 struct Ladders<'py> {

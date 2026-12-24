@@ -213,6 +213,32 @@ fn established_identity_and_resolution_survive_recovery() {
     );
 }
 #[test]
+fn kalshi_placeholder_before_opening_does_not_bind_an_empty_market_id() {
+    let mut f = ShardFeed::new(Venue::Kalshi, "s", ["X"], FeedTimeouts::default()).unwrap();
+    f.connected(1, Some(7), 0).unwrap();
+    ingest(
+        &mut f,
+        json!({"type":"subscribed","id":7,"msg":{"sid":1,"channel":"orderbook_delta"}}),
+        1,
+    );
+    // Recorded 2026-12-23: a market added before it opens starts with an empty id and no levels.
+    ingest(
+        &mut f,
+        json!({"type":"orderbook_snapshot","sid":1,"seq":1,"msg":{"market_ticker":"X","market_id":"","clock":0}}),
+        2,
+    );
+    let delta = |market, seq| json!({"type":"orderbook_delta","sid":1,"seq":seq,"msg":{"market_ticker":"X","market_id":market,"price_dollars":"0.0090","delta_fp":"3000.00","side":"yes"}});
+    ingest(&mut f, delta("01a29f8e", 2), 3);
+    let book = f.observation("X", 3).unwrap().book.unwrap();
+    assert_eq!(book.market_id.as_deref(), Some("01a29f8e"));
+    assert_eq!(book.bids, [(d("0.009"), d("3000"))]);
+    ingest(&mut f, delta("other", 3), 4);
+    assert_eq!(
+        f.health("X", 4).unwrap().reason.as_deref(),
+        Some("market_identity_changed")
+    );
+}
+#[test]
 fn malformed_batch_and_hash_mismatch_fail_closed() {
     let mut f = poly_feed();
     ingest(&mut f, snapshot(), 1);

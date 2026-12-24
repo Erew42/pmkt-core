@@ -66,7 +66,8 @@ pub fn decode(message: &Value) -> Result<Event> {
     };
     Ok(Event::Books(vec![Update {
         instrument,
-        market: text(body.get("market_id")),
+        // Empty in the placeholder snapshot Kalshi sends before a market opens.
+        market: text(body.get("market_id")).filter(|s| !s.is_empty()),
         timestamp,
         sequence,
         action,
