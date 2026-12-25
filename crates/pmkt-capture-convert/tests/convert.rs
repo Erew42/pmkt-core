@@ -441,6 +441,12 @@ fn verified_session_checks_hash_chain_gap_sort_key_keep_hashes_and_cleanup() {
     };
     let summary = convert_session(sess.path(), out.path(), &opts).expect("verified conversion");
 
+    let mut published: Vec<_> = fs::read_dir(out.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    published.sort();
+    assert_eq!(published, ["conversion_summary.json", "part-000001"]);
     assert!(summary.verified);
     assert_eq!(summary.chunks_processed, 3);
     assert_eq!(summary.incomplete_files, vec!["chunk_000005.jsonl.gz.part"]);
@@ -792,8 +798,8 @@ fn parts_hold_the_same_rows_in_the_same_order_as_one_conversion() {
         make_frame("polymarket", "rec", seq, "text", &payload.to_string())
     };
     let mut previous = None;
-    // Chunk 4 is missing, so the last part has to start with the gap.
-    for (index, first_seq) in [(1, 1), (2, 3), (3, 5), (5, 9)] {
+    // Chunk 3 is missing, so the second part has to start with the gap.
+    for (index, first_seq) in [(1, 1), (2, 3), (4, 7), (5, 9)] {
         let lines = [change(first_seq), change(first_seq + 1)];
         let sha = write_chunk(
             sess.path(),
@@ -840,11 +846,11 @@ fn parts_hold_the_same_rows_in_the_same_order_as_one_conversion() {
     let (many, many_names, many_updates, many_events) = convert("many", 2);
 
     assert_eq!(one_names, ["part-000001"]);
-    assert_eq!(many_names, ["part-000001", "part-000003"]);
+    assert_eq!(many_names, ["part-000001", "part-000004"]);
     let ids = |parts: &[Vec<RecordBatch>]| strings(&parts.concat(), "market_id");
     assert_eq!(
         ids(&many_updates),
-        ["1", "2", "3", "4", "5", "6", "9", "10"]
+        ["1", "2", "3", "4", "7", "8", "9", "10"]
     );
     assert_eq!(ids(&many_updates), ids(&one_updates));
     assert_eq!(strings(&many_events[1], "kind"), ["chunk_gap"]);

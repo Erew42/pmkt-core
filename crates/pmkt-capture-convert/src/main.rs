@@ -52,6 +52,8 @@ struct Cli {
 
 fn read_markets(path: &Path) -> Result<BTreeSet<String>> {
     let text = fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
+    // Windows PowerShell starts UTF-8 files with a byte order mark.
+    let text = text.trim_start_matches('\u{feff}');
     let markets: BTreeSet<String> = text.split_whitespace().map(str::to_owned).collect();
     if markets.is_empty() {
         bail!("{}: no markets listed", path.display());
@@ -79,4 +81,19 @@ fn main() -> Result<()> {
     };
     println!("{}", serde_json::to_string_pretty(&summary)?);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_a_market_list_written_by_windows_powershell() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        fs::write(file.path(), "\u{feff}KXA-1\r\nKXB-1\r\n").unwrap();
+        let markets = read_markets(file.path()).unwrap();
+        assert_eq!(Vec::from_iter(markets), ["KXA-1", "KXB-1"]);
+        fs::write(file.path(), "\u{feff}\r\n").unwrap();
+        assert!(read_markets(file.path()).is_err());
+    }
 }

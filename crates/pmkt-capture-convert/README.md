@@ -27,7 +27,7 @@ The converter checks and counts the recorder's local heartbeats (`frame_type = "
 
 ## Converting only some markets
 
-`--markets <FILE>` takes one Polymarket condition ID or Kalshi market ticker per line. Messages about any other market are left out. Messages that name no single market stay: connection and subscription messages, gaps, Kalshi event news and unreadable payloads. `conversion_summary.json` stores the list under `options.markets`, the listed markets without any message under `markets_without_data`, and the number of messages left out under `stats.unselected_messages`. The tables' own metadata has `pmkt.selected_markets`.
+`--markets <FILE>` takes one Polymarket condition ID or Kalshi market ticker per line. Messages about any other market are left out. Messages that name no single market stay: connection and subscription messages, gaps, Kalshi event news and unreadable payloads. `conversion_summary.json` stores the list under `options.markets`, the listed markets without any message under `markets_without_data`, and the number of messages left out under `stats.unselected_messages`. Each table's metadata has the number of listed markets as `pmkt.selected_markets`.
 
 ## Usage
 

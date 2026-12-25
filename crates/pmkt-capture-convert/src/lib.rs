@@ -71,38 +71,26 @@ pub struct ConversionSummary {
     pub elapsed_seconds: f64,
 }
 
-/// Ensures `out_dir` is a single consistent generation: refuses non-empty directories,
-/// stages all files into a fresh directory (or `.tmp` inside an empty target), and cleans
-/// up automatically if dropped before `commit()`.
+/// Ensures `out_dir` is a single consistent generation: refuses non-empty directories, writes
+/// everything to a staging directory of its own and moves it into place in `commit()`. If
+/// dropped before that, only the staging directory is removed.
 struct StagedOutput {
     out_dir: PathBuf,
     stage_dir: PathBuf,
-    rename_dir: bool,
-    committed: bool,
+    into_existing: bool,
 }
 
 impl Drop for StagedOutput {
     fn drop(&mut self) {
-        if !self.committed {
-            if self.rename_dir {
-                let _ = fs::remove_dir_all(&self.stage_dir);
-            } else if let Ok(entries) = fs::read_dir(&self.stage_dir) {
-                // Target directory was verified empty before writing; remove any partial outputs.
-                for path in entries.flatten().map(|e| e.path()) {
-                    let _ = if path.is_dir() {
-                        fs::remove_dir_all(path)
-                    } else {
-                        fs::remove_file(path)
-                    };
-                }
-            }
-        }
+        let _ = fs::remove_dir_all(&self.stage_dir);
     }
 }
 
 impl StagedOutput {
     fn prepare(out_dir: &Path) -> Result<Self> {
-        if out_dir.exists() {
+        let into_existing = out_dir.exists();
+        // Stage next to a new directory but inside an existing one, which may be a mounted disk.
+        let parent = if into_existing {
             if !out_dir.is_dir() {
                 bail!(
                     "{}: output path exists and is not a directory",
@@ -115,16 +103,13 @@ impl StagedOutput {
                     out_dir.display()
                 );
             }
-            return Ok(Self {
-                out_dir: out_dir.to_path_buf(),
-                stage_dir: out_dir.to_path_buf(),
-                rename_dir: false,
-                committed: false,
-            });
-        }
-        let parent = out_dir.parent().unwrap_or_else(|| Path::new("."));
-        fs::create_dir_all(parent)
-            .with_context(|| format!("create parent dir {}", parent.display()))?;
+            out_dir
+        } else {
+            let parent = out_dir.parent().unwrap_or_else(|| Path::new("."));
+            fs::create_dir_all(parent)
+                .with_context(|| format!("create parent dir {}", parent.display()))?;
+            parent
+        };
         let name = out_dir
             .file_name()
             .and_then(|s| s.to_str())
@@ -136,8 +121,7 @@ impl StagedOutput {
         Ok(Self {
             out_dir: out_dir.to_path_buf(),
             stage_dir,
-            rename_dir: true,
-            committed: false,
+            into_existing,
         })
     }
 
@@ -145,18 +129,24 @@ impl StagedOutput {
         &self.stage_dir
     }
 
-    fn commit(mut self) -> Result<()> {
-        if self.rename_dir {
-            fs::rename(&self.stage_dir, &self.out_dir).with_context(|| {
-                format!(
-                    "publish staging dir {} -> {}",
-                    self.stage_dir.display(),
-                    self.out_dir.display()
-                )
-            })?;
-        }
-        self.committed = true;
-        Ok(())
+    fn commit(self) -> Result<()> {
+        let publish = || -> std::io::Result<()> {
+            if !self.into_existing {
+                return fs::rename(&self.stage_dir, &self.out_dir);
+            }
+            for entry in fs::read_dir(&self.stage_dir)? {
+                let entry = entry?;
+                fs::rename(entry.path(), self.out_dir.join(entry.file_name()))?;
+            }
+            Ok(())
+        };
+        publish().with_context(|| {
+            format!(
+                "publish staging dir {} -> {}",
+                self.stage_dir.display(),
+                self.out_dir.display()
+            )
+        })
     }
 }
 
