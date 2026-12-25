@@ -5,18 +5,19 @@ pub mod decode;
 pub mod reader;
 pub mod writer;
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::thread;
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
 
-use crate::decode::{DecodeConfig, DecodeStats, DecodedRow, chunk_gap_row, decode_frame};
+use crate::decode::{DecodeConfig, DecodeStats, chunk_gap_row, decode_frame};
 use crate::reader::{
     StreamItem, Venue, list_session_chunks, managed_final_valid_on_disk, stream_raw_file,
 };
@@ -30,6 +31,10 @@ pub struct ConvertOptions {
     pub keep_hashes: bool,
     pub zstd_level: i32,
     pub row_group_rows: usize,
+    /// Chunks of a session per output part. The recorder seals one chunk a minute.
+    pub part_chunks: usize,
+    /// Keep only these markets: Polymarket condition IDs or Kalshi market tickers.
+    pub markets: Option<BTreeSet<String>>,
     pub write_summary: bool,
 }
 
@@ -40,6 +45,8 @@ impl Default for ConvertOptions {
             keep_hashes: false,
             zstd_level: 3,
             row_group_rows: 250_000,
+            part_chunks: 60,
+            markets: None,
             write_summary: true,
         }
     }
@@ -58,6 +65,8 @@ pub struct ConversionSummary {
     pub incomplete_files: Vec<String>,
     pub chunk_sha256s: Vec<String>,
     pub stats: DecodeStats,
+    /// Requested markets for which the recording holds no message.
+    pub markets_without_data: Vec<String>,
     pub output_files_bytes: BTreeMap<String, u64>,
     pub elapsed_seconds: f64,
 }
@@ -79,8 +88,12 @@ impl Drop for StagedOutput {
                 let _ = fs::remove_dir_all(&self.stage_dir);
             } else if let Ok(entries) = fs::read_dir(&self.stage_dir) {
                 // Target directory was verified empty before writing; remove any partial outputs.
-                for entry in entries.flatten() {
-                    let _ = fs::remove_file(entry.path());
+                for path in entries.flatten().map(|e| e.path()) {
+                    let _ = if path.is_dir() {
+                        fs::remove_dir_all(path)
+                    } else {
+                        fs::remove_file(path)
+                    };
                 }
             }
         }
@@ -160,7 +173,32 @@ fn write_summary_atomic(dir: &Path, summary: &ConversionSummary) -> Result<()> {
     Ok(())
 }
 
-/// Convert a verified raw capture session directory into 4 Parquet tables under `out_dir`.
+fn writer_config(opts: &ConvertOptions, mut metadata: BTreeMap<String, String>) -> WriterConfig {
+    metadata.insert("pmkt.keep_hashes".to_owned(), opts.keep_hashes.to_string());
+    if let Some(markets) = &opts.markets {
+        metadata.insert(
+            "pmkt.selected_markets".to_owned(),
+            markets.len().to_string(),
+        );
+    }
+    WriterConfig {
+        zstd_level: opts.zstd_level,
+        row_group_rows: opts.row_group_rows,
+        metadata,
+    }
+}
+
+fn markets_without_data(opts: &ConvertOptions, stats: &DecodeStats) -> Vec<String> {
+    let requested = opts.markets.iter().flatten();
+    requested
+        .filter(|m| !stats.selected_seen.contains(*m))
+        .cloned()
+        .collect()
+}
+
+/// Convert a verified raw capture session directory into Parquet tables under `out_dir`, one
+/// `part-NNNNNN` directory with all 4 tables per `part_chunks` chunks. NNNNNN is the index of
+/// the part's first chunk, so the parts sort in receipt order.
 pub fn convert_session(
     session_dir: &Path,
     out_dir: &Path,
@@ -183,67 +221,79 @@ pub fn convert_session(
         "pmkt.chunk_count".to_owned(),
         inventory.chunks.len().to_string(),
     );
-    metadata.insert("pmkt.keep_hashes".to_owned(), opts.keep_hashes.to_string());
-
-    let mut writers = TableWriterSet::new(
-        staged.path().to_path_buf(),
-        WriterConfig {
-            zstd_level: opts.zstd_level,
-            row_group_rows: opts.row_group_rows,
-            metadata,
-        },
-    )?;
-
+    let writer_cfg = writer_config(opts, metadata);
     let decode_cfg = DecodeConfig {
         keep_hashes: opts.keep_hashes,
+        markets: opts.markets.as_ref(),
     };
-    let decode_chunk = |i| -> Result<_> {
+
+    let positions: Vec<usize> = (0..inventory.chunks.len()).collect();
+    let parts: Vec<&[usize]> = positions.chunks(opts.part_chunks.max(1)).collect();
+    // Rows go straight from the decoder to the part's writer, so memory depends on the number
+    // of workers and not on the length of the recording or of a chunk.
+    let convert_part = |part: &[usize]| -> Result<_> {
+        let name = format!("part-{:06}", inventory.chunks[part[0]].index);
+        let mut writers = TableWriterSet::new(staged.path().join(&name), writer_cfg.clone())?;
         let mut rows = Vec::new();
         let mut stats = DecodeStats::default();
         let mut managed = false;
-        let sha = inventory.stream_chunk(i, opts.verify, |item| {
-            match item {
-                StreamItem::Frame(frame) => {
-                    managed |= frame.is_managed;
-                    decode_frame(&frame, decode_cfg, &mut stats, &mut rows);
+        let mut shas = Vec::with_capacity(part.len());
+        for &position in part {
+            shas.push(inventory.stream_chunk(position, opts.verify, |item| {
+                match item {
+                    StreamItem::Frame(frame) => {
+                        managed |= frame.is_managed;
+                        decode_frame(&frame, decode_cfg, &mut stats, &mut rows);
+                    }
+                    StreamItem::Gap(gap) => {
+                        stats.chunk_gaps += 1;
+                        stats.events_other += 1;
+                        rows.push(chunk_gap_row(venue, &recording_id, &gap));
+                    }
                 }
-                StreamItem::Gap(gap) => {
-                    stats.chunk_gaps += 1;
-                    stats.events_other += 1;
-                    rows.push(chunk_gap_row(venue, &recording_id, &gap));
-                }
-            }
-            Ok(())
-        })?;
-        Ok((sha, rows, stats, managed))
+                rows.drain(..).try_for_each(|row| writers.push(row))
+            })?);
+        }
+        let files: Vec<_> = writers
+            .finish()?
+            .into_iter()
+            .map(|(file, bytes)| (format!("{name}/{file}"), bytes))
+            .collect();
+        Ok((shas, stats, managed, files))
     };
 
-    // Bound the decoded chunks in memory and join in order so errors follow receipt order too.
+    // Parts start in order and a started part always finishes, so the error returned below is
+    // the first one in receipt order. After an error no further part starts.
     let workers = thread::available_parallelism().map_or(1, |n| n.get().min(4));
+    let next = AtomicUsize::new(0);
+    let finished = Mutex::new(BTreeMap::new());
+    thread::scope(|scope| {
+        for _ in 0..workers.min(parts.len()) {
+            scope.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(part) = parts.get(i) else { return };
+                    let result = convert_part(part);
+                    if result.is_err() {
+                        next.store(parts.len(), Ordering::Relaxed);
+                    }
+                    finished.lock().expect("part list").insert(i, result);
+                }
+            });
+        }
+    });
+
     let mut chunk_sha256s = Vec::with_capacity(inventory.chunks.len());
     let mut stats = DecodeStats::default();
     let mut saw_managed = false;
-    thread::scope(|scope| -> Result<()> {
-        let mut chunks = 0..inventory.chunks.len();
-        let mut running = VecDeque::new();
-        loop {
-            while running.len() < workers
-                && let Some(i) = chunks.next()
-            {
-                running.push_back(scope.spawn(move || decode_chunk(i)));
-            }
-            let Some(next) = running.pop_front() else {
-                return Ok(());
-            };
-            let (sha, rows, chunk_stats, managed) = next.join().expect("chunk decoder panicked")?;
-            chunk_sha256s.push(sha);
-            stats.merge(chunk_stats);
-            saw_managed |= managed;
-            for row in rows {
-                writers.push(row)?;
-            }
-        }
-    })?;
+    let mut output_files_bytes = BTreeMap::new();
+    for result in finished.into_inner().expect("part list").into_values() {
+        let (shas, part_stats, managed, files) = result?;
+        chunk_sha256s.extend(shas);
+        stats.merge(part_stats);
+        saw_managed |= managed;
+        output_files_bytes.extend(files);
+    }
 
     let mut incomplete_files: Vec<String> = inventory
         .incomplete
@@ -258,7 +308,6 @@ pub fn convert_session(
         incomplete_files.sort();
     }
 
-    let output_files_bytes = writers.finish()?;
     let summary = ConversionSummary {
         converter_version: CONVERTER_VERSION.to_owned(),
         source_mode: "session".to_owned(),
@@ -270,6 +319,7 @@ pub fn convert_session(
         chunks_processed: inventory.chunks.len(),
         incomplete_files,
         chunk_sha256s,
+        markets_without_data: markets_without_data(opts, &stats),
         stats,
         output_files_bytes,
         elapsed_seconds: (t0.elapsed().as_secs_f64() * 1000.0).round() / 1000.0,
@@ -295,22 +345,16 @@ pub fn convert_files(
     let mut metadata = BTreeMap::new();
     metadata.insert("pmkt.verified".to_owned(), "false".to_owned());
     metadata.insert("pmkt.file_count".to_owned(), inputs.len().to_string());
-    metadata.insert("pmkt.keep_hashes".to_owned(), opts.keep_hashes.to_string());
 
-    let mut writers = TableWriterSet::new(
-        staged.path().to_path_buf(),
-        WriterConfig {
-            zstd_level: opts.zstd_level,
-            row_group_rows: opts.row_group_rows,
-            metadata,
-        },
-    )?;
+    let mut writers =
+        TableWriterSet::new(staged.path().to_path_buf(), writer_config(opts, metadata))?;
 
     let decode_cfg = DecodeConfig {
         keep_hashes: opts.keep_hashes,
+        markets: opts.markets.as_ref(),
     };
     let mut stats = DecodeStats::default();
-    let mut scratch: Vec<DecodedRow> = Vec::with_capacity(64);
+    let mut rows = Vec::new();
     let mut observed_venue: Option<Venue> = None;
     let mut observed_recording: Option<String> = None;
     let mut mixed_venue = false;
@@ -328,11 +372,8 @@ pub fn convert_files(
                 Some(r) if r != &frame.recording_id => mixed_recording = true,
                 _ => {}
             }
-            decode_frame(&frame, decode_cfg, &mut stats, &mut scratch);
-            for row in scratch.drain(..) {
-                writers.push(row)?;
-            }
-            Ok(())
+            decode_frame(&frame, decode_cfg, &mut stats, &mut rows);
+            rows.drain(..).try_for_each(|row| writers.push(row))
         })?;
     }
 
@@ -356,6 +397,7 @@ pub fn convert_files(
         chunks_processed: inputs.len(),
         incomplete_files: Vec::new(),
         chunk_sha256s: Vec::new(),
+        markets_without_data: markets_without_data(opts, &stats),
         stats,
         output_files_bytes,
         elapsed_seconds: (t0.elapsed().as_secs_f64() * 1000.0).round() / 1000.0,

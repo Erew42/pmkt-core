@@ -1,6 +1,8 @@
-use std::path::PathBuf;
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use clap::Parser;
 use pmkt_capture_convert::{ConvertOptions, convert_files, convert_session};
 
@@ -37,6 +39,24 @@ struct Cli {
     /// Target rows per Parquet row group (default 250000).
     #[arg(long, default_value_t = 250_000)]
     row_group_rows: usize,
+
+    /// Chunks per output part when converting a session (default 60, about an hour).
+    #[arg(long, default_value_t = 60)]
+    part_chunks: usize,
+
+    /// Convert only the markets in this file: one Polymarket condition ID or Kalshi market
+    /// ticker per line.
+    #[arg(long)]
+    markets: Option<PathBuf>,
+}
+
+fn read_markets(path: &Path) -> Result<BTreeSet<String>> {
+    let text = fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
+    let markets: BTreeSet<String> = text.split_whitespace().map(str::to_owned).collect();
+    if markets.is_empty() {
+        bail!("{}: no markets listed", path.display());
+    }
+    Ok(markets)
 }
 
 fn main() -> Result<()> {
@@ -46,6 +66,8 @@ fn main() -> Result<()> {
         keep_hashes: cli.keep_hashes,
         zstd_level: cli.zstd_level,
         row_group_rows: cli.row_group_rows,
+        part_chunks: cli.part_chunks,
+        markets: cli.markets.as_deref().map(read_markets).transpose()?,
         write_summary: true,
     };
     let summary = if let Some(session) = cli.session {

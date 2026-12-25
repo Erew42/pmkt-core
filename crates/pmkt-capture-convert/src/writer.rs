@@ -20,7 +20,7 @@ use parquet::schema::types::ColumnPath;
 
 use crate::decode::{BookSnapshotRow, BookUpdateRow, DecodedRow, Origin, OtherEventRow, TradeRow};
 
-pub const CONVERTER_VERSION: &str = "pmkt-capture-convert/0.1.0";
+pub const CONVERTER_VERSION: &str = concat!("pmkt-capture-convert/", env!("CARGO_PKG_VERSION"));
 pub const DECIMAL_TYPE: DataType = DataType::Decimal128(18, 6);
 const MAX_SNAPSHOT_ROW_GROUP_ROWS: usize = 5_000;
 const MAX_OTHER_BUFFER_BYTES: usize = 32 * 1024 * 1024;

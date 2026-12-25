@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -455,7 +456,7 @@ fn verified_session_checks_hash_chain_gap_sort_key_keep_hashes_and_cleanup() {
     assert_eq!(summary.chunk_sha256s, [sha1, sha2.clone(), sha4]);
 
     // Verify chunk_gap row sorts strictly before frame 10 and has NULL receive clock.
-    let other_batches = read_batches(&out.path().join("events_other.parquet"));
+    let other_batches = read_batches(&out.path().join("part-000001/events_other.parquet"));
     let ob = &other_batches[0];
     let kinds = ob
         .column_by_name("kind")
@@ -499,7 +500,11 @@ fn verified_session_checks_hash_chain_gap_sort_key_keep_hashes_and_cleanup() {
         true,
     );
     let failed = out.path().join("failed");
-    let err = convert_session(sess.path(), &failed, &opts).unwrap_err();
+    let one_chunk_parts = ConvertOptions {
+        part_chunks: 1,
+        ..opts.clone()
+    };
+    let err = convert_session(sess.path(), &failed, &one_chunk_parts).unwrap_err();
     assert!(
         err.to_string()
             .contains("expected local_frame_seq 6, got 7"),
@@ -515,6 +520,7 @@ fn verified_session_checks_hash_chain_gap_sort_key_keep_hashes_and_cleanup() {
     let out2 = TempDir::new().unwrap();
     let fail_opts = ConvertOptions {
         row_group_rows: 1,
+        part_chunks: 1,
         ..ConvertOptions::default()
     };
     let err = convert_session(sess.path(), out2.path(), &fail_opts)
@@ -737,7 +743,7 @@ fn verified_compact_capture_preserves_shard_and_observation_time() {
     assert_eq!(summary.stats.frames_read, 2);
     assert_eq!(summary.stats.book_snapshots, 1);
     assert_eq!(summary.stats.events_other, 1);
-    let batches = read_batches(&out.path().join("book_snapshots.parquet"));
+    let batches = read_batches(&out.path().join("part-000001/book_snapshots.parquet"));
     let batch = &batches[0];
     let shard = batch
         .column_by_name("shard_id")
@@ -761,4 +767,196 @@ fn verified_compact_capture_preserves_shard_and_observation_time() {
         .unwrap();
     let damaged = TempDir::new().unwrap();
     assert!(convert_session(dir.path(), damaged.path(), &ConvertOptions::default()).is_err());
+}
+
+fn strings(batches: &[RecordBatch], column: &str) -> Vec<String> {
+    let cells = batches.iter().flat_map(|b| {
+        let column = b.column_by_name(column).unwrap().as_string::<i32>();
+        column.iter().map(|v| v.unwrap_or("-").to_owned())
+    });
+    cells.collect()
+}
+
+fn markets(names: &[&str]) -> Option<BTreeSet<String>> {
+    Some(names.iter().map(|n| (*n).to_owned()).collect())
+}
+
+#[test]
+fn parts_hold_the_same_rows_in_the_same_order_as_one_conversion() {
+    let sess = TempDir::new().unwrap();
+    let change = |seq: i64| {
+        let payload = serde_json::json!({
+            "event_type": "price_change", "market": "0xabc", "timestamp": "1793673340100",
+            "price_changes": [{"asset_id": format!("{seq}"), "price": "0.5", "size": "1", "side": "BUY"}]
+        });
+        make_frame("polymarket", "rec", seq, "text", &payload.to_string())
+    };
+    let mut previous = None;
+    // Chunk 4 is missing, so the last part has to start with the gap.
+    for (index, first_seq) in [(1, 1), (2, 3), (3, 5), (5, 9)] {
+        let lines = [change(first_seq), change(first_seq + 1)];
+        let sha = write_chunk(
+            sess.path(),
+            index,
+            "polymarket",
+            "rec",
+            &lines,
+            first_seq,
+            previous.as_deref(),
+            true,
+        );
+        previous = Some(sha);
+    }
+
+    let out = TempDir::new().unwrap();
+    let convert = |name: &str, part_chunks| {
+        let opts = ConvertOptions {
+            part_chunks,
+            ..ConvertOptions::default()
+        };
+        let summary = convert_session(sess.path(), &out.path().join(name), &opts).unwrap();
+        let mut parts: Vec<_> = fs::read_dir(out.path().join(name))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.is_dir())
+            .collect();
+        parts.sort();
+        let read = |table: &str| -> Vec<Vec<RecordBatch>> {
+            let paths = parts.iter().map(|p| p.join(table));
+            paths.map(|p| read_batches(&p)).collect()
+        };
+        let names: Vec<_> = parts
+            .iter()
+            .map(|p| p.file_name().unwrap().to_str().unwrap().to_owned())
+            .collect();
+        (
+            summary,
+            names,
+            read("book_updates.parquet"),
+            read("events_other.parquet"),
+        )
+    };
+    let (one, one_names, one_updates, _) = convert("one", 60);
+    let (many, many_names, many_updates, many_events) = convert("many", 2);
+
+    assert_eq!(one_names, ["part-000001"]);
+    assert_eq!(many_names, ["part-000001", "part-000003"]);
+    let ids = |parts: &[Vec<RecordBatch>]| strings(&parts.concat(), "market_id");
+    assert_eq!(
+        ids(&many_updates),
+        ["1", "2", "3", "4", "5", "6", "9", "10"]
+    );
+    assert_eq!(ids(&many_updates), ids(&one_updates));
+    assert_eq!(strings(&many_events[1], "kind"), ["chunk_gap"]);
+    assert_eq!(many.chunk_sha256s, one.chunk_sha256s);
+    assert_eq!(many.stats.book_updates, one.stats.book_updates);
+    assert_eq!(many.output_files_bytes.len(), 8);
+}
+
+#[test]
+fn selected_polymarket_markets_keep_their_messages_and_everything_without_a_market() {
+    let dir = TempDir::new().unwrap();
+    let book = |market: &str, asset: &str| {
+        serde_json::json!({
+            "event_type": "book", "market": market, "asset_id": asset, "timestamp": "1793673340000",
+            "bids": [{"price": "0.4", "size": "1"}], "asks": []
+        })
+    };
+    let change = |market: &str, asset: &str| {
+        serde_json::json!({
+            "market": market, "timestamp": "1793673340100", "event_type": "price_change",
+            "price_changes": [{"asset_id": asset, "price": "0.5", "size": "1", "side": "BUY"}]
+        })
+    };
+    let news = serde_json::json!({
+        "event_type": "new_market", "market": "0xother", "question": "Is \"market\":\"0xmine\" text?"
+    });
+    // One opening message holds the books of several markets.
+    let opening = serde_json::json!([
+        book("0xother", "3"),
+        book("0xmine", "1"),
+        book("0xmine", "2")
+    ]);
+    let payloads = [
+        opening.to_string(),
+        change("0xother", "3").to_string(),
+        change("0xmine", "1").to_string(),
+        news.to_string(),
+        "PONG".to_owned(),
+        r#"{"event_type":"notice"}"#.to_owned(),
+        r#"{"market":"0xother""#.to_owned(),
+    ];
+    let lines: Vec<_> = (1..)
+        .zip(&payloads)
+        .map(|(seq, p)| make_frame("polymarket", "rec", seq, "text", p))
+        .collect();
+    write_chunk(dir.path(), 1, "polymarket", "rec", &lines, 1, None, true);
+
+    let out = TempDir::new().unwrap();
+    let opts = ConvertOptions {
+        markets: markets(&["0xmine", "0xtypo"]),
+        ..ConvertOptions::default()
+    };
+    let summary = convert_session(dir.path(), out.path(), &opts).unwrap();
+
+    let read = |table: &str| read_batches(&out.path().join("part-000001").join(table));
+    let snapshots = read("book_snapshots.parquet");
+    assert_eq!(strings(&snapshots, "market_id"), ["1", "2"]);
+    let positions = snapshots[0].column_by_name("batch_index").unwrap();
+    let positions = positions.as_any().downcast_ref::<Int32Array>().unwrap();
+    assert_eq!(positions.values().as_ref(), &[1, 2]);
+    assert_eq!(
+        strings(&read("book_updates.parquet"), "parent_market_id"),
+        ["0xmine"]
+    );
+    assert_eq!(
+        strings(&read("events_other.parquet"), "kind"),
+        ["app_pong", "notice", "parse_fallback"]
+    );
+    assert_eq!(summary.stats.frames_read, 7);
+    assert_eq!(summary.stats.unselected_messages, 3);
+    assert_eq!(summary.markets_without_data, ["0xtypo"]);
+}
+
+#[test]
+fn selected_kalshi_markets_keep_event_and_subscription_messages() {
+    let dir = TempDir::new().unwrap();
+    let delta = |ticker: &str| {
+        serde_json::json!({
+            "type": "orderbook_delta", "sid": 2, "seq": 5,
+            "msg": {"market_ticker": ticker, "price_dollars": "0.5000", "delta_fp": "1.00", "side": "yes"}
+        })
+    };
+    let payloads = [
+        delta("KXA-1"),
+        delta("KXB-1"),
+        serde_json::json!({"type": "market_lifecycle_v2", "sid": 1, "seq": 1, "msg": {"market_ticker": "KXB-1"}}),
+        serde_json::json!({"type": "event_finalized", "sid": 1, "seq": 2, "msg": {"event_ticker": "KXB"}}),
+        serde_json::json!({"type": "ok", "id": 1, "sid": 2, "seq": 6, "msg": {"market_tickers": ["KXB-1"]}}),
+    ];
+    let path = dir.path().join("raw.jsonl");
+    let lines: Vec<_> = (1..)
+        .zip(&payloads)
+        .map(|(seq, p)| make_frame("kalshi", "rec", seq, "text", &p.to_string()))
+        .collect();
+    fs::write(&path, lines.join("\n")).unwrap();
+
+    let out = TempDir::new().unwrap();
+    let opts = ConvertOptions {
+        markets: markets(&["KXA-1"]),
+        ..ConvertOptions::default()
+    };
+    let summary = convert_files(&[path], out.path(), &opts).unwrap();
+
+    let read = |table: &str| read_batches(&out.path().join(table));
+    assert_eq!(
+        strings(&read("book_updates.parquet"), "market_id"),
+        ["KXA-1"]
+    );
+    assert_eq!(
+        strings(&read("events_other.parquet"), "kind"),
+        ["event_finalized", "ok"]
+    );
+    assert_eq!(summary.stats.unselected_messages, 2);
+    assert!(summary.markets_without_data.is_empty());
 }
