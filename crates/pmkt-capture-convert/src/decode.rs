@@ -1,8 +1,8 @@
 //! Wire decoder routing raw capture frames into the 4 canonical Parquet tables.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, value::RawValue};
 
 use crate::decimal::{
@@ -190,6 +190,10 @@ pub struct DecodeStats {
     pub precision_fallbacks: u64,
     pub parse_fallbacks: u64,
     pub unknown_field_rows: u64,
+    /// Messages left out because they name a market that was not selected.
+    pub unselected_messages: u64,
+    #[serde(skip)]
+    pub selected_seen: BTreeSet<String>,
 }
 
 impl DecodeStats {
@@ -204,12 +208,46 @@ impl DecodeStats {
         self.precision_fallbacks += other.precision_fallbacks;
         self.parse_fallbacks += other.parse_fallbacks;
         self.unknown_field_rows += other.unknown_field_rows;
+        self.unselected_messages += other.unselected_messages;
+        self.selected_seen.extend(other.selected_seen);
     }
 }
 
 #[derive(Clone, Copy, Debug)]
-pub struct DecodeConfig {
+pub struct DecodeConfig<'a> {
     pub keep_hashes: bool,
+    /// Keep only these markets: Polymarket condition IDs or Kalshi market tickers.
+    pub markets: Option<&'a BTreeSet<String>>,
+}
+
+/// The market one venue message is about.
+#[derive(Deserialize)]
+struct MarketName {
+    #[serde(alias = "market_ticker")]
+    market: Option<String>,
+    msg: Option<Box<MarketName>>,
+}
+
+/// Decide whether one venue message belongs in the tables. Only a message about a market that
+/// was not selected is left out. Everything that names no market stays, such as subscription
+/// replies, event news and unreadable text.
+fn is_selected(text: &str, cfg: DecodeConfig, stats: &mut DecodeStats) -> bool {
+    let Some(markets) = cfg.markets else {
+        return true;
+    };
+    let name = serde_json::from_str::<MarketName>(text)
+        .ok()
+        .and_then(|m| m.msg.map_or(m.market, |body| body.market));
+    let Some(name) = name else {
+        return true;
+    };
+    let selected = markets.contains(&name);
+    if selected {
+        stats.selected_seen.insert(name);
+    } else {
+        stats.unselected_messages += 1;
+    }
+    selected
 }
 
 fn text_field(obj: &Map<String, Value>, key: &str) -> Option<String> {
@@ -465,6 +503,9 @@ pub fn decode_frame(
                 }
                 for (pos, raw_elem) in elements.into_iter().enumerate() {
                     let elem_text = raw_elem.get();
+                    if !is_selected(elem_text, cfg, stats) {
+                        continue;
+                    }
                     match serde_json::from_str::<Value>(elem_text) {
                         Ok(val) => {
                             decode_value(frame, Some(pos as i32), elem_text, &val, cfg, stats, out)
@@ -508,6 +549,9 @@ pub fn decode_frame(
         return;
     }
 
+    if !is_selected(trimmed, cfg, stats) {
+        return;
+    }
     match serde_json::from_str::<Value>(trimmed) {
         Ok(val) => decode_value(frame, None, &frame.payload_raw, &val, cfg, stats, out),
         Err(_) => {
