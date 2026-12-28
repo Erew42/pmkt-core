@@ -758,6 +758,11 @@ The public async clients are `pmkt.exchanges.polymarket.AsyncGammaClient`,
   markets. It is the only way to every open event, because Gamma rejects
   `/events` offsets above 2,000. It can be limited to event IDs, event slugs or
   one tag slug.
+- `wallet_by_username(username)` returns the proxy wallet listed for an exact
+  username, ignoring case, for use with the `AsyncPolymarketDataClient` wallet
+  methods. It returns `None` when public search does not list the name; search
+  omits some existing accounts. Some accounts trade from a second address that
+  search does not return, so their listed wallet shows no trades.
 
 One page method call has page grain; one iterator item has market or event
 grain. Offset methods accept `limit` from 1 through 1000. Keyset methods accept

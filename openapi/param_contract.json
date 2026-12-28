@@ -150,6 +150,17 @@
         }
       }
     },
+    "/public-search": {
+      "get": {
+        "params": {
+          "q": {"required": true},
+          "search_profiles": {"required": false},
+          "search_tags": {"required": false},
+          "limit_per_type": {"required": false},
+          "events_tag": {"required": false}
+        }
+      }
+    },
     "/v2/user-pnl": {
       "get": {
         "params": {
