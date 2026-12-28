@@ -580,6 +580,36 @@ class AsyncGammaClient:
             raise TypeError(f"Expected list, got {type(data)}")
         return TypeAdapter(list[Event]).validate_python(data)
 
+    async def wallet_by_username(
+        self, username: str, *, expiry: OperationExpiry | None = None
+    ) -> str | None:
+        """Return the proxy wallet listed for an exact username, ignoring case.
+
+        ``None`` means public search does not list the name, not that no such
+        account exists. Some accounts trade from a second address, which search
+        does not return.
+        """
+        data = await self._http.request_json(
+            "GET",
+            "/public-search",
+            params={
+                "q": username,
+                "search_profiles": True,
+                "search_tags": False,
+                "limit_per_type": 50,  # The venue's maximum.
+                # A tag no event has: matching events would add megabytes.
+                "events_tag": "pmkt-no-events",
+            },
+            expiry=expiry,
+        )
+        if not isinstance(data, dict):
+            raise TypeError(f"Expected dict, got {type(data)}")
+        # Gamma omits "profiles" without a hit and can put null rows in the list.
+        for profile in data.get("profiles") or ():
+            if profile and (profile.get("name") or "").casefold() == username.casefold():
+                return profile["proxyWallet"].lower()
+        return None
+
     async def iter_markets(
         self,
         *,

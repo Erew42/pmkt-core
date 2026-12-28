@@ -462,6 +462,41 @@ async def test_events_page_serializes_bool_params() -> None:
     }
 
 
+async def test_wallet_by_username_requires_an_exact_name() -> None:
+    seen = {}
+    wallet = "0x" + "aB" * 20
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["path"] = request.url.path
+        seen["params"] = dict(request.url.params)
+        return httpx.Response(200, json={"profiles": [
+            {"name": "osprey01", "proxyWallet": "0x" + "11" * 20},
+            None,
+            {"name": "Osprey", "proxyWallet": wallet},
+        ]})
+
+    async with AsyncGammaClient(transport=httpx.MockTransport(handler)) as client:
+        assert await client.wallet_by_username("osprey") == wallet.lower()
+        assert await client.wallet_by_username("ospre") is None
+
+    assert seen["path"] == "/public-search"
+    assert seen["params"] == {
+        "q": "ospre",
+        "search_profiles": "true",
+        "search_tags": "false",
+        "limit_per_type": "50",
+        "events_tag": "pmkt-no-events",
+    }
+
+
+async def test_wallet_by_username_without_any_profile() -> None:
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(200, json={"pagination": {"hasMore": False}})
+    )
+    async with AsyncGammaClient(transport=transport) as client:
+        assert await client.wallet_by_username("nobody") is None
+
+
 async def test_discovery_alternates_lifecycle_and_continues_live_partition() -> None:
     seen: list[tuple[str | None, str]] = []
 
